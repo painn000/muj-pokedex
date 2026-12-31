@@ -22,29 +22,19 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
+          rm -rf app gradle build.gradle settings.gradle gradle.properties gradlew
           mkdir -p app/src/main/java/com/pokedex/app app/src/main/res/values app/src/main/assets gradle/wrapper
+
           cat << 'EOF' > settings.gradle
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
           rootProject.name = "PokedexKamera"
           include(":app")
           EOF
+
           cat << 'EOF' > gradle.properties
           android.useAndroidX=true
           org.gradle.jvmargs=-Xmx2g
           EOF
+
           cat << 'EOF' > build.gradle
           buildscript {
               repositories {
@@ -52,7 +42,7 @@ jobs:
                   mavenCentral()
               }
               dependencies {
-                  classpath 'com.android.tools.build:gradle:8.5.2'
+                  classpath 'com.android.tools.build:gradle:8.3.2'
               }
           }
           allprojects {
@@ -62,6 +52,7 @@ jobs:
               }
           }
           EOF
+
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
@@ -88,13 +79,16 @@ jobs:
           }
           dependencies {
               implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.core:core:1.13.1'
           }
           EOF
+
           cat << 'EOF' > app/src/main/res/values/strings.xml
           <resources>
               <string name="app_name">Pokédex Kamera</string>
           </resources>
           EOF
+
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.CAMERA" />
@@ -113,6 +107,7 @@ jobs:
               </application>
           </manifest>
           EOF
+
           cat << 'EOF' > app/src/main/java/com/pokedex/app/MainActivity.java
           package com.pokedex.app;
 
@@ -153,6 +148,7 @@ jobs:
               }
           }
           EOF
+
           cat << 'EOF' > app/src/main/assets/index.html
           <!doctype html>
           <html lang="cs">
@@ -199,20 +195,22 @@ jobs:
           </body>
           </html>
           EOF
+
           cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
           distributionBase=GRADLE_USER_HOME
           distributionPath=wrapper/dists
-          distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
+          distributionUrl=https\://services.gradle.org/distributions/gradle-8.6-bin.zip
           zipStoreBase=GRADLE_USER_HOME
           zipStorePath=wrapper/dists
           EOF
-          curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://repo1.maven.org/maven2/org/gradle/gradle-wrapper/8.7/gradle-wrapper-8.7.jar || gradle wrapper --gradle-version 8.7
+
+          curl -fsSL -o gradle/wrapper/gradle-wrapper.jar https://repo1.maven.org/maven2/org/gradle/gradle-wrapper/8.6/gradle-wrapper-8.6.jar
           cat << 'EOF' > gradlew
           #!/usr/bin/env sh
           exec java -jar gradle/wrapper/gradle-wrapper.jar "$@"
           EOF
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: pokedex-apk
