@@ -1,0 +1,178 @@
+name: Udelej APK
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Priprav Android projekt s kamerou
+        run: |
+          mkdir -p app/src/main/java/com/pokedex/app app/src/main/res/values app/src/main/assets
+          cat << 'EOF' > settings.gradle
+          rootProject.name = "PokedexKamera"
+          include(":app")
+          EOF
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.pokedex.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.pokedex.app"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+          }
+          EOF
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
+              <string name="app_name">Pokédex Kamera</string>
+          </resources>
+          EOF
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="@string/app_name"
+                  android:usesCleartextTraffic="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat << 'EOF' > app/src/main/java/com/pokedex/app/MainActivity.java
+          package com.pokedex.app;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+
+          public class MainActivity extends AppCompatActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, 101);
+                  }
+                  WebView webView = new WebView(this);
+                  WebSettings s = webView.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          runOnUiThread(() -> request.grant(request.getResources()));
+                      }
+                  });
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+          cat << 'EOF' > app/src/main/assets/index.html
+          <!doctype html>
+          <html lang="cs">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>Pokédex Kamera</title>
+            <style>
+              body{font-family:sans-serif;background:#111;color:#fff;margin:0;padding:16px;text-align:center}
+              video,img{width:100%;max-height:55vh;border-radius:12px;background:#000;object-fit:cover}
+              button,input{margin-top:12px;padding:12px 16px;font-size:16px;border-radius:10px;border:0}
+              button{background:#e11d48;color:#fff;font-weight:700}
+              #out{margin-top:16px;text-align:left;background:#1e1e1e;padding:14px;border-radius:12px}
+            </style>
+          </head>
+          <body>
+            <h2>Pokédex Kamera</h2>
+            <video id="cam" autoplay playsinline muted></video>
+            <div>
+              <button id="snap">Vyfotit a najít</button>
+              <input id="name" placeholder="Nebo napiš jméno (např. pikachu)">
+              <button id="search">Hledat</button>
+            </div>
+            <div id="out">Zapínám kameru…</div>
+            <script>
+              const cam = document.getElementById('cam');
+              const out = document.getElementById('out');
+              navigator.mediaDevices?.getUserMedia({ video: { facingMode: 'environment' } })
+                .then(stream => { cam.srcObject = stream; out.textContent = 'Kamera běží.'; })
+                .catch(e => { out.textContent = 'Kamera: ' + e.message + ' (můžeš použít hledání podle jména)'; });
+
+              async function loadPoke(q) {
+                const name = (q || '').trim().toLowerCase();
+                if (!name) return;
+                out.textContent = 'Hledám ' + name + '…';
+                const r = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
+                if (!r.ok) { out.textContent = 'Nenalezeno. Zkus anglické jméno (např. charizard).'; return; }
+                const d = await r.json();
+                const types = d.types.map(t => t.type.name).join(', ');
+                const stats = d.stats.map(s => s.stat.name + ': ' + s.base_stat).join(' | ');
+                out.innerHTML = '<b>#' + d.id + ' ' + d.name.toUpperCase() + '</b><br>Typy: ' + types + '<br>Výška: ' + (d.height/10) + ' m, Váha: ' + (d.weight/10) + ' kg<br><small>' + stats + '</small>';
+              }
+              document.getElementById('search').onclick = () => loadPoke(document.getElementById('name').value);
+              document.getElementById('snap').onclick = () => loadPoke(document.getElementById('name').value || 'pikachu');
+            </script>
+          </body>
+          </html>
+          EOF
+          GRADLE_VER=$(curl -s https://api.github.com/repos/gradle/gradle/releases/latest | grep '"tag_name"' | sed -E 's/.*"v([^"]+)".*/\1/')
+          cat << EOF > gradle/wrapper/gradle-wrapper.properties
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-${GRADLE_VER:-8.7}-bin.zip
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+          curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v${GRADLE_VER:-8.7}/gradle/wrapper/gradle-wrapper.jar
+          cat << 'EOF' > gradlew
+          #!/usr/bin/env sh
+          exec java -jar gradle/wrapper/gradle-wrapper.jar "$@"
+          EOF
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pokedex-apk
+          path: app/build/outputs/apk/debug/*.apk
