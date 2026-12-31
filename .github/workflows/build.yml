@@ -102,12 +102,14 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
               <application
                   android:label="@string/app_name"
                   android:usesCleartextTraffic="true">
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -128,32 +130,64 @@ jobs:
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
+          import androidx.annotation.NonNull;
           import androidx.appcompat.app.AppCompatActivity;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
 
           public class MainActivity extends AppCompatActivity {
+              private static final int REQ_CAMERA = 101;
+              private WebView webView;
+              private boolean permissionAsked = false;
+
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                          != PackageManager.PERMISSION_GRANTED) {
-                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, 101);
-                  }
-                  WebView webView = new WebView(this);
+                  webView = new WebView(this);
                   WebSettings s = webView.getSettings();
                   s.setJavaScriptEnabled(true);
                   s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
                   s.setMediaPlaybackRequiresUserGesture(false);
                   webView.setWebViewClient(new WebViewClient());
                   webView.setWebChromeClient(new WebChromeClient() {
                       @Override
                       public void onPermissionRequest(final PermissionRequest request) {
-                          runOnUiThread(() -> request.grant(request.getResources()));
+                          if (request == null) return;
+                          runOnUiThread(() -> {
+                              try {
+                                  request.grant(request.getResources());
+                              } catch (Exception ignored) {
+                              }
+                          });
                       }
                   });
                   setContentView(webView);
                   webView.loadUrl("file:///android_asset/index.html");
+
+                  if (!permissionAsked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      permissionAsked = true;
+                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == REQ_CAMERA && webView != null) {
+                      webView.post(() -> webView.reload());
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.stopLoading();
+                      webView.destroy();
+                      webView = null;
+                  }
+                  super.onDestroy();
               }
           }
           EOF
@@ -177,27 +211,43 @@ jobs:
             <h2>Pokédex Kamera</h2>
             <video id="cam" autoplay playsinline muted></video>
             <div>
-              <button id="snap">Vyfotit a najít</button>
+              <button id="startCam" type="button">Zapnout kameru</button>
+              <button id="snap" type="button">Vyfotit a najít</button>
               <input id="name" placeholder="Napiš jméno (např. pikachu)">
-              <button id="search">Hledat</button>
+              <button id="search" type="button">Hledat</button>
             </div>
-            <div id="out">Zapínám kameru…</div>
+            <div id="out">Připraveno.</div>
             <script>
               const cam = document.getElementById('cam');
               const out = document.getElementById('out');
-              navigator.mediaDevices?.getUserMedia({ video: { facingMode: 'environment' } })
-                .then(stream => { cam.srcObject = stream; out.textContent = 'Kamera běží.'; })
-                .catch(e => { out.textContent = 'Kamera: ' + e.message; });
+              async function startCamera() {
+                try {
+                  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    out.textContent = 'WebView nepodporuje getUserMedia, ale PokéAPI funguje.';
+                    return;
+                  }
+                  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+                  cam.srcObject = stream;
+                  out.textContent = 'Kamera běží.';
+                } catch (e) {
+                  out.textContent = 'Kamera nedostupná: ' + (e && e.message ? e.message : e);
+                }
+              }
               async function loadPoke(q) {
                 const name = (q || '').trim().toLowerCase();
                 if (!name) return;
                 out.textContent = 'Hledám ' + name + '…';
-                const r = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
-                if (!r.ok) { out.textContent = 'Nenalezeno. Zkus anglické jméno.'; return; }
-                const d = await r.json();
-                const types = d.types.map(t => t.type.name).join(', ');
-                out.innerHTML = '<b>#' + d.id + ' ' + d.name.toUpperCase() + '</b><br>Typy: ' + types + '<br>Výška: ' + (d.height/10) + ' m, Váha: ' + (d.weight/10) + ' kg';
+                try {
+                  const r = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
+                  if (!r.ok) { out.textContent = 'Nenalezeno. Zkus anglické jméno.'; return; }
+                  const d = await r.json();
+                  const types = d.types.map(t => t.type.name).join(', ');
+                  out.innerHTML = '<b>#' + d.id + ' ' + d.name.toUpperCase() + '</b><br>Typy: ' + types + '<br>Výška: ' + (d.height/10) + ' m, Váha: ' + (d.weight/10) + ' kg';
+                } catch (e) {
+                  out.textContent = 'Chyba sítě: ' + (e && e.message ? e.message : e);
+                }
               }
+              document.getElementById('startCam').onclick = startCamera;
               document.getElementById('search').onclick = () => loadPoke(document.getElementById('name').value);
               document.getElementById('snap').onclick = () => loadPoke(document.getElementById('name').value || 'pikachu');
             </script>
