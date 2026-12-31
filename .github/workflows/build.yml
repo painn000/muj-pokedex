@@ -24,6 +24,20 @@ jobs:
 
           mkdir -p app/src/main/java/com/pokedex/app app/src/main/res/values app/src/main/assets gradle/wrapper
           cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
           rootProject.name = "PokedexKamera"
           include(":app")
           EOF
@@ -38,7 +52,7 @@ jobs:
                   mavenCentral()
               }
               dependencies {
-                  classpath 'com.android.tools.build:gradle:8.3.2'
+                  classpath 'com.android.tools.build:gradle:8.5.2'
               }
           }
           allprojects {
@@ -66,6 +80,10 @@ jobs:
                   release {
                       minifyEnabled false
                   }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
               }
           }
           dependencies {
@@ -194,7 +212,7 @@ jobs:
           exec java -jar gradle/wrapper/gradle-wrapper.jar "$@"
           EOF
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: pokedex-apk
