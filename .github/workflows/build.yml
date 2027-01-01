@@ -473,4 +473,169 @@ jobs:
                 return lines;
               }
 
-              async function loadPokemon(qu
+              async function loadPokemon(query) {
+                try {
+                  return await get(API + 'pokemon/' + query);
+                } catch (e) {
+                  if (e.status !== 404) throw e;
+                  // Např. "deoxys" existuje jen jako druh s více formami
+                  const species = await get(API + 'pokemon-species/' + query);
+                  return get(species.varieties.find((v) => v.is_default).pokemon.url);
+                }
+              }
+
+              function basics(p) {
+                const box = section('#' + p.id + ' ' + nice(p.name));
+                const imgs = el('div', null, box);
+                imgs.className = 'imgs';
+                const art = (p.sprites.other && p.sprites.other['official-artwork']) || {};
+                [art.front_default || p.sprites.front_default, art.front_shiny || p.sprites.front_shiny]
+                  .filter(Boolean).forEach((src) => { el('img', null, imgs).src = src; });
+                table(box, [
+                  ['Typ', p.types.map((t) => type(t.type.name)).join(', ')],
+                  ['Výška', (p.height / 10) + ' m'],
+                  ['Váha', (p.weight / 10) + ' kg'],
+                  ['Základní XP', p.base_experience || '—']
+                ]);
+                if (p.cries && p.cries.latest) {
+                  const button = el('button', '🔊 Přehrát zvuk', box);
+                  button.type = 'button';
+                  button.onclick = () => new Audio(p.cries.latest).play().catch(() => status('Zvuk nelze přehrát'));
+                }
+
+                const stats = section('Základní statistiky');
+                const t = el('table', null, stats);
+                let total = 0;
+                p.stats.forEach((s) => {
+                  total += s.base_stat;
+                  const tr = el('tr', null, t);
+                  el('td', STATS[s.stat.name] || s.stat.name, tr);
+                  el('td', s.base_stat, tr);
+                  const meter = el('meter', null, el('td', null, tr));
+                  meter.max = 255;
+                  meter.value = s.base_stat;
+                });
+                el('p', 'Celkem: ' + total, stats);
+              }
+
+              async function weaknesses(p, id) {
+                const data = await Promise.all(p.types.map((t) => get(t.type.url)));
+                if (id !== searchId) return;
+                const multi = {};
+                Object.keys(TYPES).forEach((t) => { multi[t] = 1; });
+                data.forEach((d) => {
+                  const r = d.damage_relations;
+                  r.double_damage_from.forEach((x) => { multi[x.name] *= 2; });
+                  r.half_damage_from.forEach((x) => { multi[x.name] *= 0.5; });
+                  r.no_damage_from.forEach((x) => { multi[x.name] = 0; });
+                });
+                const list = (test) => Object.keys(multi).filter((t) => test(multi[t]))
+                  .map((t) => type(t) + ' ×' + multi[t]).join(', ') || '—';
+                table(section('Slabiny a odolnosti'), [
+                  ['Slabý proti', list((m) => m > 1)],
+                  ['Odolný proti', list((m) => m > 0 && m < 1)],
+                  ['Imunní vůči', list((m) => m === 0)]
+                ]);
+              }
+
+              async function abilities(p, id) {
+                const data = await Promise.all(p.abilities.map((a) => get(a.ability.url)));
+                if (id !== searchId) return;
+                const box = section('Schopnosti');
+                data.forEach((d, i) => {
+                  const effect = english(d.effect_entries);
+                  el('b', nice(d.name) + (p.abilities[i].is_hidden ? ' (skrytá)' : ''), box);
+                  el('p', effect ? effect.short_effect : '—', box);
+                });
+              }
+
+              async function species(p, id) {
+                const s = await get(p.species.url);
+                if (id !== searchId) return;
+                const genus = english(s.genera);
+                const texts = s.flavor_text_entries.filter((x) => x.language.name === 'en');
+                const box = section('O Pokémonovi');
+                if (texts.length) el('p', texts[texts.length - 1].flavor_text.replace(/\s+/g, ' '), box);
+                const female = s.gender_rate < 0 ? null : s.gender_rate * 12.5;
+                table(box, [
+                  ['Druh', genus ? genus.genus : '—'],
+                  ['Generace', nice(s.generation.name).replace('generation ', '').toUpperCase()],
+                  ['Barva', nice(s.color && s.color.name)],
+                  ['Tvar', nice(s.shape && s.shape.name)],
+                  ['Prostředí', nice(s.habitat && s.habitat.name)],
+                  ['Pohlaví', female === null ? 'bez pohlaví' : '♂ ' + (100 - female) + ' % / ♀ ' + female + ' %'],
+                  ['Šance chycení', s.capture_rate + ' / 255'],
+                  ['Základní přátelství', s.base_happiness === null ? '—' : s.base_happiness],
+                  ['Růst', nice(s.growth_rate && s.growth_rate.name)],
+                  ['Vaječné skupiny', s.egg_groups.map((g) => nice(g.name)).join(', ') || '—'],
+                  ['Cykly líhnutí', s.hatch_counter === null ? '—' : s.hatch_counter],
+                  ['Zvláštní', s.is_legendary ? 'legendární' : s.is_mythical ? 'mýtický' : s.is_baby ? 'mládě' : 'ne'],
+                  ['Formy', s.varieties.map((v) => nice(v.pokemon.name)).join(', ')]
+                ]);
+
+                if (!s.evolution_chain) return;
+                const chain = await get(s.evolution_chain.url);
+                if (id !== searchId) return;
+                const evo = section('Evoluce');
+                evolutionLines(chain.chain, 0, []).forEach((line) => el('div', line, evo));
+              }
+
+              function moves(p) {
+                const box = section('Útoky');
+                const groups = { 'level-up': 'Levelováním', machine: 'TM/HM', egg: 'Z vajíčka', tutor: 'Od učitele' };
+                Object.entries(groups).forEach(([method, label]) => {
+                  const found = [];
+                  p.moves.forEach((m) => {
+                    const details = m.version_group_details.filter((v) => v.move_learn_method.name === method);
+                    if (details.length) {
+                      found.push({ name: nice(m.move.name), level: details[details.length - 1].level_learned_at });
+                    }
+                  });
+                  if (!found.length) return;
+                  found.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+                  const fold = el('details', null, box);
+                  el('summary', label + ' (' + found.length + ')', fold);
+                  found.forEach((m) => el('div', (method === 'level-up' ? 'Lv ' + m.level + ' – ' : '') + m.name, fold));
+                });
+              }
+
+              $('form').addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const query = encodeURIComponent($('name').value.trim().toLowerCase().replace(/\s+/g, '-'));
+                if (!query) return;
+                const id = ++searchId;
+                $('name').blur();
+                $('result').textContent = '';
+                status('Hledám…');
+                try {
+                  const p = await loadPokemon(query);
+                  if (id !== searchId) return;
+                  basics(p);
+                  moves(p);
+                  const results = await Promise.allSettled([weaknesses(p, id), abilities(p, id), species(p, id)]);
+                  if (id !== searchId) return;
+                  status(results.some((r) => r.status === 'rejected') ? 'Část údajů se nepodařilo načíst' : '');
+                } catch (e) {
+                  if (id === searchId) status(e.message);
+                }
+              });
+            </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Download Gradle 8.7
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pokedex-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
