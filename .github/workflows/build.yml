@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
 
               compileOptions {
@@ -128,8 +128,16 @@ jobs:
           package com.pokedex.app;
 
           import android.Manifest;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
           import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
           import android.webkit.PermissionRequest;
           import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebChromeClient;
@@ -144,6 +152,10 @@ jobs:
           import androidx.appcompat.app.AppCompatActivity;
           import androidx.core.content.ContextCompat;
           import androidx.webkit.WebViewAssetLoader;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
 
           public class MainActivity extends AppCompatActivity {
 
@@ -181,6 +193,7 @@ jobs:
                   settings.setMediaPlaybackRequiresUserGesture(false);
                   settings.setAllowFileAccess(false);
                   settings.setAllowContentAccess(false);
+                  webView.addJavascriptInterface(new PhotoBridge(), "Android");
 
                   // Stránka běží na https, takže getUserMedia funguje
                   final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
@@ -253,6 +266,42 @@ jobs:
                   request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
               }
 
+              private class PhotoBridge {
+                  @JavascriptInterface
+                  public String savePhoto(String base64) {
+                      try {
+                          byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                          String name = "pokedex_" + System.currentTimeMillis() + ".jpg";
+
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                              values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                              values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                                      Environment.DIRECTORY_PICTURES + "/Pokedex");
+                              ContentResolver resolver = getContentResolver();
+                              Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                              if (uri == null) {
+                                  return "Fotku se nepodařilo uložit";
+                              }
+                              try (OutputStream out = resolver.openOutputStream(uri)) {
+                                  out.write(bytes);
+                              }
+                              return "Fotka uložena do galerie (Pictures/Pokedex)";
+                          }
+
+                          // Android 7–9: složka aplikace, bez dalšího oprávnění
+                          File file = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), name);
+                          try (OutputStream out = new FileOutputStream(file)) {
+                              out.write(bytes);
+                          }
+                          return "Fotka uložena do složky aplikace";
+                      } catch (Exception e) {
+                          return "Fotku se nepodařilo uložit";
+                      }
+                  }
+              }
+
               @Override
               protected void onDestroy() {
                   if (webView != null) {
@@ -272,35 +321,56 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
             <style>
-              body { margin: 0; padding: 16px; font-family: sans-serif; background: #b71c1c; color: #fff; text-align: center; }
-              video { width: 100%; max-height: 45vh; background: #000; border-radius: 12px; object-fit: cover; }
-              input, button { font-size: 16px; padding: 12px; border: 0; border-radius: 8px; margin: 6px 2px; }
+              body { margin: 0; padding: 12px; font-family: sans-serif; background: #b71c1c; color: #fff; text-align: center; }
+              video, #photo { width: 100%; max-height: 45vh; background: #000; border-radius: 12px; object-fit: cover; }
+              #photo { object-fit: contain; }
+              input, button { font-size: 16px; padding: 12px; border: 0; border-radius: 8px; margin: 5px 2px; }
               button { background: #ffeb3b; color: #000; font-weight: bold; }
-              #card { background: #fff; color: #000; border-radius: 12px; padding: 12px; margin-top: 10px; }
-              #sprite { width: 160px; height: 160px; }
+              button:disabled { opacity: .5; }
+              section { background: #fff; color: #000; border-radius: 12px; padding: 10px; margin-top: 10px; text-align: left; }
+              h3, h4 { margin: 4px 0 8px; text-align: center; }
+              h3 { text-transform: capitalize; }
+              .imgs { text-align: center; }
+              .imgs img { width: 46%; }
+              table { width: 100%; border-collapse: collapse; }
+              td { padding: 4px; border-bottom: 1px solid #ddd; vertical-align: top; }
+              meter { width: 100%; }
+              summary { font-weight: bold; padding: 6px 0; }
             </style>
           </head>
           <body>
             <h2>Pokédex Kamera</h2>
             <video id="video" autoplay playsinline muted></video>
-            <div><button id="start" type="button">Zapnout kameru</button></div>
+            <div>
+              <button id="start" type="button">Zapnout kameru</button>
+              <button id="shot" type="button" disabled>📸 Vyfotit</button>
+            </div>
+            <img id="photo" alt="Vyfocený snímek" hidden>
 
             <form id="form">
-              <input id="name" placeholder="např. pikachu" autocomplete="off" autocapitalize="none">
+              <input id="name" placeholder="jméno nebo číslo" autocomplete="off" autocapitalize="none">
               <button type="submit">Hledat</button>
             </form>
 
             <p id="status"></p>
-            <div id="card" hidden>
-              <h3 id="title"></h3>
-              <img id="sprite" alt="">
-              <p id="info"></p>
-            </div>
+            <div id="result"></div>
 
             <script>
+              const API = 'https://pokeapi.co/api/v2/';
               const $ = (id) => document.getElementById(id);
+              const TYPES = { normal: 'normální', fire: 'ohnivý', water: 'vodní', electric: 'elektrický', grass: 'travní',
+                ice: 'ledový', fighting: 'bojový', poison: 'jedový', ground: 'zemní', flying: 'létající',
+                psychic: 'psychický', bug: 'hmyzí', rock: 'kamenný', ghost: 'duší', dragon: 'dračí',
+                dark: 'temný', steel: 'ocelový', fairy: 'vílí' };
+              const STATS = { hp: 'HP', attack: 'Útok', defense: 'Obrana', 'special-attack': 'Spec. útok',
+                'special-defense': 'Spec. obrana', speed: 'Rychlost' };
               let stream = null;
               let starting = false;
+              let searchId = 0;
+
+              const status = (text) => { $('status').textContent = text; };
+              const nice = (s) => s ? String(s).replace(/-/g, ' ') : '—';
+              const type = (t) => TYPES[t] || t;
 
               async function startCamera() {
                 if (stream || starting) return;
@@ -311,9 +381,9 @@ jobs:
                     audio: false
                   });
                   $('video').srcObject = stream;
-                  $('status').textContent = '';
+                  status('');
                 } catch (e) {
-                  $('status').textContent = 'Kameru nelze spustit: ' + e.name;
+                  status('Kameru nelze spustit: ' + e.name);
                 } finally {
                   starting = false;
                 }
@@ -324,54 +394,83 @@ jobs:
                 stream.getTracks().forEach((t) => t.stop());
                 stream = null;
                 $('video').srcObject = null;
+                $('shot').disabled = true;
+              }
+
+              function takePhoto() {
+                const video = $('video');
+                if (!video.videoWidth) return;
+                const canvas = document.createElement('canvas');
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                canvas.getContext('2d').drawImage(video, 0, 0);
+                const data = canvas.toDataURL('image/jpeg', 0.9);
+                $('photo').src = data;
+                $('photo').hidden = false;
+                if (window.Android) {
+                  status(window.Android.savePhoto(data.split(',')[1]));
+                }
               }
 
               $('start').addEventListener('click', startCamera);
+              $('shot').addEventListener('click', takePhoto);
+              $('video').addEventListener('playing', () => { $('shot').disabled = false; });
               document.addEventListener('visibilitychange', () => {
                 if (document.hidden) stopCamera();
               });
 
-              $('form').addEventListener('submit', async (event) => {
-                event.preventDefault();
-                const name = $('name').value.trim().toLowerCase();
-                if (!name) return;
-                $('card').hidden = true;
-                $('status').textContent = 'Hledám…';
-                try {
-                  const res = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
-                  if (!res.ok) {
-                    throw new Error(res.status === 404 ? 'Pokémon nenalezen' : 'Chyba ' + res.status);
-                  }
-                  const p = await res.json();
-                  $('title').textContent = '#' + p.id + ' ' + p.name;
-                  $('sprite').src = p.sprites.front_default || '';
-                  $('info').textContent =
-                    'Typ: ' + p.types.map((t) => t.type.name).join(', ') +
-                    ' | Výška: ' + (p.height / 10) + ' m' +
-                    ' | Váha: ' + (p.weight / 10) + ' kg';
-                  $('card').hidden = false;
-                  $('status').textContent = '';
-                } catch (e) {
-                  $('status').textContent = e.message;
+              async function get(url) {
+                const res = await fetch(url);
+                if (!res.ok) {
+                  const error = new Error(res.status === 404 ? 'Pokémon nenalezen' : 'Chyba ' + res.status);
+                  error.status = res.status;
+                  throw error;
                 }
-              });
-            </script>
-          </body>
-          </html>
-          EOF
+                return res.json();
+              }
 
-      - name: Download Gradle 8.7
-        run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.7-bin.zip
-          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+              // Vytváření prvků přes textContent (bez innerHTML)
+              function el(tag, text, parent) {
+                const node = document.createElement(tag);
+                if (text !== undefined && text !== null) node.textContent = text;
+                if (parent) parent.appendChild(node);
+                return node;
+              }
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+              function section(title) {
+                const box = el('section', null, $('result'));
+                el('h4', title, box);
+                return box;
+              }
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: pokedex-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+              function table(parent, rows) {
+                const t = el('table', null, parent);
+                rows.forEach(([key, value]) => {
+                  const tr = el('tr', null, t);
+                  el('td', key, tr);
+                  el('td', value, tr);
+                });
+              }
+
+              const english = (list) => (list || []).find((x) => x.language.name === 'en');
+
+              function evolutionLines(node, depth, lines) {
+                const d = node.evolution_details[0];
+                let how = '';
+                if (d) {
+                  const parts = [nice(d.trigger && d.trigger.name)];
+                  if (d.min_level) parts.push('level ' + d.min_level);
+                  if (d.item) parts.push(nice(d.item.name));
+                  if (d.held_item) parts.push('drží ' + nice(d.held_item.name));
+                  if (d.min_happiness) parts.push('přátelství ' + d.min_happiness);
+                  if (d.time_of_day) parts.push(d.time_of_day);
+                  if (d.known_move) parts.push('zná ' + nice(d.known_move.name));
+                  if (d.location) parts.push('místo ' + nice(d.location.name));
+                  how = ' (' + parts.join(', ') + ')';
+                }
+                lines.push('→ '.repeat(depth) + nice(node.species.name) + how);
+                node.evolves_to.forEach((next) => evolutionLines(next, depth + 1, lines));
+                return lines;
+              }
+
+              async function loadPokemon(qu
