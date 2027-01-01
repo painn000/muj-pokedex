@@ -503,7 +503,6 @@ jobs:
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
-            <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
             <style>
               :root { --accent: #2dd4bf; --glass: #ffffff10; --line: #ffffff1c; }
               * { box-sizing: border-box; }
@@ -547,13 +546,15 @@ jobs:
               .bar div { height: 100%; background: var(--accent); }
               summary { font-weight: bold; padding: 8px 0; }
               small { color: #94a3b8; }
-              .stage { position: relative; min-height: 300px; text-align: center; padding: 10px 0; }
-              .stage model-viewer { display: block; width: 100%; height: 320px; background: transparent;
-                --poster-color: transparent; }
-              .stage .fallback { width: 78%; max-height: 280px; object-fit: contain;
+              .stage { perspective: 700px; touch-action: pan-y; text-align: center; padding: 10px 0; }
+              .tilt { position: relative; transform-style: preserve-3d; transition: transform .2s ease-out;
+                transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); }
+              .tilt::before { content: ''; position: absolute; inset: 8%; border-radius: 50%; background: var(--accent);
+                opacity: .3; filter: blur(40px); transform: translateZ(-60px); }
+              .tilt img { position: relative; width: 82%; transform: translateZ(50px); animation: float 3s ease-in-out infinite alternate;
                 filter: drop-shadow(0 18px 14px #000a); }
-              .stage .model-status { color: #94a3b8; font-size: 12px; min-height: 18px; }
-              .stage .shiny-toggle { margin-top: 8px; }
+              .floor { width: 55%; height: 14px; margin: 0 auto; border-radius: 50%; background: #0009; filter: blur(7px);
+                animation: shadow 3s ease-in-out infinite alternate; }
               @keyframes float { from { translate: 0 6px; } to { translate: 0 -10px; } }
               @keyframes shadow { from { transform: scale(1); } to { transform: scale(.75); } }
               label { display: block; margin: 14px 0 6px; color: #94a3b8; }
@@ -1083,110 +1084,40 @@ jobs:
                   return await get(API + 'pokemon/' + query);
                 } catch (e) {
                   if (e.status !== 404) throw e;
-                  // Např. "deoxys" existuje jen jako druh s více formami
-                  const species = await get(API + 'pokemon-species/' + query);
-                  return get(species.varieties.find((v) => v.is_default).pokemon.url);
-                }
-              }
-
-              // Skutečný interaktivní 3D model (GLB); při nedostupnosti se použije oficiální 2D obrázek.
-              let pokemon3DPromise;
-              function getPokemon3D() {
-                if (!pokemon3DPromise) {
-                  pokemon3DPromise = fetch('https://pokemon-3d-api.onrender.com/v1/pokemon')
-                    .then((response) => {
-                      if (!response.ok) throw new Error('3D API ' + response.status);
-                      return response.json();
-                    })
-                    .then((data) => {
-                      const list = Array.isArray(data) ? data : data.pokemon;
-                      if (!Array.isArray(list)) throw new Error('Neplatná data 3D modelů');
-                      return list;
-                    });
-                }
-                return pokemon3DPromise;
-              }
-
+                  // Např. "deoxys" existuje jen jako druh s              // Interaktivní obrázek s jemným 3D efektem
               function stage(box, p) {
-                const sprites = p.sprites || {};
-                const other = sprites.other || {};
+                const other = p.sprites.other || {};
                 const home = other.home || {};
                 const art = other['official-artwork'] || {};
-                const normal = home.front_default || art.front_default || sprites.front_default;
-                const shiny = home.front_shiny || art.front_shiny || sprites.front_shiny;
+                const normal = home.front_default || art.front_default || p.sprites.front_default;
+                const shiny = home.front_shiny || art.front_shiny || p.sprites.front_shiny;
+                if (!normal) return;
                 const area = el('div', null, box);
                 area.className = 'stage';
-
-                const viewer = el('model-viewer', null, area);
-                viewer.setAttribute('camera-controls', '');
-                viewer.setAttribute('auto-rotate', '');
-                viewer.setAttribute('shadow-intensity', '1');
-                viewer.setAttribute('exposure', '1');
-                viewer.setAttribute('alt', nice(p.name) + ' – 3D model');
-                viewer.style.display = 'none';
-
-                const img = el('img', null, area);
-                img.className = 'fallback';
-                img.alt = nice(p.name);
-                if (normal) img.src = normal;
-
-                const note = el('div', 'Načítám 3D model…', area);
-                note.className = 'model-status';
-                let forms = [];
-                let selected = 'regular';
-
-                const matchingForm = (name) => forms.find((form) =>
-                  String(form.formName || '').toLowerCase() === name);
-                const showFallback = (message) => {
-                  viewer.style.display = 'none';
-                  img.style.display = normal ? 'inline-block' : 'none';
-                  if (normal) img.src = selected === 'shiny' && shiny ? shiny : normal;
-                  note.textContent = message;
+                const tilt = el('div', null, area);
+                tilt.className = 'tilt';
+                const img = el('img', null, tilt);
+                img.src = normal;
+                img.alt = p.name;
+                el('div', null, area).className = 'floor';
+                const move = (event) => {
+                  const r = area.getBoundingClientRect();
+                  const x = Math.max(-.5, Math.min(.5, (event.clientX - r.left) / r.width - .5));
+                  const y = Math.max(-.5, Math.min(.5, (event.clientY - r.top) / r.height - .5));
+                  tilt.style.setProperty('--ry', (x * 50) + 'deg');
+                  tilt.style.setProperty('--rx', (-y * 35) + 'deg');
                 };
-                const showModel = (form) => {
-                  if (!form || !form.model) return false;
-                  viewer.style.display = 'block';
-                  img.style.display = 'none';
-                  note.textContent = 'Načítám 3D model…';
-                  viewer.src = form.model;
-                  return true;
-                };
-
-                viewer.addEventListener('load', () => {
-                  viewer.style.display = 'block';
-                  img.style.display = 'none';
-                  note.textContent = 'Otáčej Pokémonem prstem';
-                });
-                viewer.addEventListener('error', () => {
-                  showFallback('3D model se nepodařilo načíst – zobrazuji obrázek');
-                });
-
-                getPokemon3D().then((list) => {
-                  const item = list.find((entry) => Number(entry.id) === Number(p.id));
-                  forms = item && Array.isArray(item.forms) ? item.forms : [];
-                  const regular = matchingForm('regular') || forms.find((form) => form.model);
-                  if (!showModel(regular)) {
-                    showFallback('3D model tohoto Pokémona není dostupný – zobrazuji obrázek');
-                  }
-                }).catch(() => {
-                  showFallback('3D modely nejsou právě dostupné – zobrazuji obrázek');
-                });
-
+                const reset = () => { tilt.style.setProperty('--ry', '0deg'); tilt.style.setProperty('--rx', '0deg'); };
+                area.addEventListener('pointerdown', move);
+                area.addEventListener('pointermove', move);
+                ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => area.addEventListener(n, reset));
                 if (shiny) {
                   const button = el('button', '✨ Shiny', box);
                   button.type = 'button';
-                  button.className = 'shiny-toggle';
-                  button.onclick = () => {
-                    selected = selected === 'regular' ? 'shiny' : 'regular';
-                    const form = matchingForm(selected);
-                    if (form && form.model) {
-                      if (!showModel(form)) showFallback('3D model není dostupný – zobrazuji obrázek');
-                      button.textContent = selected === 'shiny' ? '🌟 Normální' : '✨ Shiny';
-                    } else {
-                      viewer.style.display = 'none';
-                      img.style.display = normal ? 'inline-block' : 'none';
-                      if (normal) img.src = selected === 'shiny' ? shiny : normal;
-                      note.textContent = 'Zobrazen 2D obrázek';
+                  button.onclick = () => { img.src = img.src === normal ? shiny : normal; };
+                }
+              }
+   note.textContent = 'Zobrazen 2D obrázek';
                       button.textContent = selected === 'shiny' ? '🌟 Normální' : '✨ Shiny';
                     }
                   };
