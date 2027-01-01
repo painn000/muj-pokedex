@@ -1173,10 +1173,12 @@ jobs:
                 viewer.addEventListener('load', () => {
                   note.textContent = 'Hotovo – otáčej Pokémonem prstem.';
                   viewer.hidden = false;
+                  open3d.disabled = false;
                   if (shiny) shiny3d.hidden = false;
                 });
                 viewer.addEventListener('error', () => {
                   viewer.hidden = true;
+                  open3d.disabled = false;
                   note.textContent = '3D model tohoto Pokémona není dostupný. Původní obrázek a skener dál fungují.';
                 });
 
@@ -1198,7 +1200,10 @@ jobs:
                     note.textContent = 'Připravuji 3D prohlížeč…';
                     try {
                       if (!customElements.get('model-viewer')) {
-                        await customElements.whenDefined('model-viewer');
+                        await Promise.race([
+                          customElements.whenDefined('model-viewer'),
+                          new Promise((_, reject) => setTimeout(() => reject(new Error('Vypršel čas načítání 3D prohlížeče')), 15000))
+                        ]);
                       }
                       if (!customElements.get('model-viewer')) throw new Error('3D prohlížeč se nenačetl');
                       load3d('regular');
