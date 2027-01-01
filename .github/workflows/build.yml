@@ -21,17 +21,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Set up Java 17
+      - name: Set up Java 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Install Android SDK packages
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" "platform-tools"
 
       - name: Create project files
         run: |
@@ -59,7 +59,8 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '8.5.2' apply false
+              id 'com.android.application' version '9.0.1' apply false
+              id 'org.jetbrains.kotlin.plugin.compose' version '2.3.20' apply false
           }
           EOF
 
@@ -71,18 +72,19 @@ jobs:
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
+              id 'org.jetbrains.kotlin.plugin.compose'
           }
 
           android {
               namespace 'com.pokedex.app'
-              compileSdk 34
+              compileSdk 37
 
               defaultConfig {
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 11
-                  versionName '2.3'
+                  versionCode 12
+                  versionName '2.4'
               }
 
               compileOptions {
@@ -90,14 +92,23 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
                   encoding 'UTF-8'
               }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
           }
 
           dependencies {
-              // Sjednotí verze kotlin-stdlib, -jdk7 a -jdk8 (Duplicate class)
-              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-              implementation 'androidx.webkit:webkit:1.8.0'
-              // Čtení textu z fotky přímo v telefonu
+              implementation 'androidx.appcompat:appcompat:1.7.1'
+              implementation 'androidx.webkit:webkit:1.14.0'
+              implementation 'androidx.core:core-ktx:1.17.0'
+              implementation 'androidx.activity:activity-compose:1.13.0'
+              implementation platform('androidx.compose:compose-bom:2026.09.00')
+              implementation 'androidx.compose.ui:ui'
+              implementation 'androidx.compose.foundation:foundation'
+              implementation 'androidx.compose.material3:material3'
+              implementation 'io.github.sceneview:arsceneview:4.88.0'
+              // Čtení textu z obrázků přímo v telefonu
               implementation 'com.google.mlkit:text-recognition:16.0.0'
           }
           EOF
@@ -154,6 +165,7 @@ jobs:
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
 
               <queries>
                   <intent>
@@ -169,6 +181,11 @@ jobs:
                   android:usesCleartextTraffic="true">
 
                   <activity
+                      android:name=".ArActivity"
+                      android:exported="false"
+                      android:screenOrientation="unspecified" />
+
+                  <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
                       android:exported="true">
@@ -179,6 +196,140 @@ jobs:
                   </activity>
               </application>
           </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/pokedex/app/ArActivity.kt
+          package com.pokedex.app
+
+          import android.Manifest
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.core.content.ContextCompat
+          import com.google.ar.core.Anchor
+          import com.google.ar.core.Config
+          import io.github.sceneview.SurfaceType
+          import io.github.sceneview.ar.ARSceneView
+          import io.github.sceneview.ar.arcore.createAnchorOrNull
+
+          class ArActivity : ComponentActivity() {
+              companion object {
+                  const val EXTRA_MODEL_URL = "pokemon_model_url"
+                  const val EXTRA_TITLE = "pokemon_title"
+              }
+
+              private val cameraPermission = registerForActivityResult(
+                  ActivityResultContracts.RequestPermission()
+              ) { granted ->
+                  if (granted) showAR() else {
+                      Toast.makeText(this, "Pro AR režim je potřeba povolit kameru.", Toast.LENGTH_LONG).show()
+                      finish()
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val modelUrl = intent.getStringExtra(EXTRA_MODEL_URL)
+                  if (modelUrl.isNullOrBlank() || !modelUrl.startsWith("https://")) {
+                      Toast.makeText(this, "3D model Pokémona není dostupný.", Toast.LENGTH_LONG).show()
+                      finish()
+                      return
+                  }
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                      == PackageManager.PERMISSION_GRANTED) {
+                      showAR()
+                  } else {
+                      cameraPermission.launch(Manifest.permission.CAMERA)
+                  }
+              }
+
+              private fun showAR() {
+                  val modelUrl = intent.getStringExtra(EXTRA_MODEL_URL) ?: return finish()
+                  val title = intent.getStringExtra(EXTRA_TITLE) ?: "Pokémon"
+
+                  setContent {
+                      MaterialTheme {
+                          var anchor by remember { mutableStateOf<Anchor?>(null) }
+                          var hint by remember { mutableStateOf("Pomalu pohybuj telefonem, aby se našla podlaha.") }
+
+                          Box(Modifier.fillMaxSize()) {
+                              ARSceneView(
+                                  modifier = Modifier.fillMaxSize(),
+                                  surfaceType = SurfaceType.TextureSurface,
+                                  planeFindingMode = Config.PlaneFindingMode.HORIZONTAL,
+                                  planeRenderer = true,
+                                  onSessionFailure = {
+                                      hint = "AR se nepodařilo spustit. Zkontroluj Služby Google Play pro AR."
+                                  },
+                                  onTap = { hit ->
+                                      val newAnchor = hit.createAnchorOrNull()
+                                      if (newAnchor != null) {
+                                          anchor = newAnchor
+                                          hint = "$title je umístěn. Můžeš kolem něj chodit."
+                                      } else {
+                                          hint = "Podlaha ještě není rozpoznaná. Pomalu pohybuj telefonem a klepni znovu."
+                                      }
+                                  }
+                              ) {
+                                  anchor?.let { placedAnchor ->
+                                      AnchorNode(anchor = placedAnchor) {
+                                          ModelNode(modelUrl, scaleToUnits = 0.7f, isEditable = true)
+                                      }
+                                  }
+                              }
+
+                              Column(
+                                  modifier = Modifier.align(Alignment.TopCenter)
+                                      .padding(16.dp)
+                                      .background(Color(0xCC101827), shape = MaterialTheme.shapes.large)
+                                      .padding(14.dp),
+                                  horizontalAlignment = Alignment.CenterHorizontally
+                              ) {
+                                  Text(title, color = Color.White, fontSize = 21.sp)
+                                  Text(hint, color = Color.White, fontSize = 14.sp)
+                              }
+
+                              Row(
+                                  modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                                  horizontalArrangement = Arrangement.spacedBy(12.dp)
+                              ) {
+                                  Button(onClick = {
+                                      anchor = null
+                                      hint = "Pohybuj telefonem, najdi podlahu a klepni na místo."
+                                  }) {
+                                      Text("Znovu umístit")
+                                  }
+                                  Button(onClick = { finish() }) {
+                                      Text("Zavřít")
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
           EOF
 
           cat << 'EOF' > app/src/main/java/com/pokedex/app/MainActivity.java
@@ -392,26 +543,20 @@ jobs:
                       if (modelUrl == null || !modelUrl.startsWith("https://")) {
                           return "Adresa 3D modelu není platná.";
                       }
-                      // JavaScript bridge běží mimo hlavní vlákno. Android Intent
-                      // proto spouštíme na UI vlákně a přímo přes ARCore Scene Viewer.
+                      // Otevřeme vlastní AR obrazovku aplikace – bez externího Scene Vieweru.
                       runOnUiThread(() -> {
                           try {
-                              Uri sceneViewer = Uri.parse("https://arvr.google.com/scene-viewer/1.0")
-                                      .buildUpon()
-                                      .appendQueryParameter("file", modelUrl)
-                                      .appendQueryParameter("mode", "ar_only")
-                                      .appendQueryParameter("title", title == null ? "Pokémon" : title)
-                                      .build();
-                              Intent intent = new Intent(Intent.ACTION_VIEW, sceneViewer);
-                              intent.setPackage("com.google.ar.core");
+                              Intent intent = new Intent(MainActivity.this, ArActivity.class);
+                              intent.putExtra(ArActivity.EXTRA_MODEL_URL, modelUrl);
+                              intent.putExtra(ArActivity.EXTRA_TITLE, title == null ? "Pokémon" : title);
                               startActivity(intent);
                           } catch (Exception error) {
                               android.widget.Toast.makeText(MainActivity.this,
-                                      "Nepodařilo se spustit AR. Zkontroluj aktualizaci Služeb Google Play pro AR.",
+                                      "Nepodařilo se otevřít AR režim.",
                                       android.widget.Toast.LENGTH_LONG).show();
                           }
                       });
-                      return "Spouštím Pokémona v rozšířené realitě…";
+                      return "Otevírám vlastní AR režim Pokédexu…";
                   }
 
                   @JavascriptInterface
@@ -1439,11 +1584,11 @@ jobs:
           </html>
           EOF
 
-      - name: Download Gradle 8.7
+      - name: Download Gradle 9.1.0
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.1.0-bin.zip
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/gradle-9.1.0/bin" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
