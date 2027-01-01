@@ -926,7 +926,7 @@ jobs:
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({
                     contents: [{ role: 'user', parts: [{ text,
-                      speech_metadata: { style: 'warm, lively Czech storyteller, natural conversational pace' } }] }],
+                      speech_metadata: { style: 'expressive Czech Pokédex narrator, warm and friendly adventure storyteller, lively but not exaggerated, confident and engaging delivery, clear native Czech pronunciation, natural conversational pace, gentle dramatic emphasis on Pokémon names and remarkable abilities' } }] }],
                     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: prefs.voice } } }
                   })
                 });
