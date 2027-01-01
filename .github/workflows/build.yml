@@ -1406,3 +1406,5 @@ jobs:
           name: pokedex-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+# Trigger fresh APK build for the latest Pokédex changes.
