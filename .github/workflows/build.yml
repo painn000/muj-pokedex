@@ -1052,7 +1052,7 @@ jobs:
                 const raw = atob(audioPart.inlineData.data);
                 const bytes = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
                 const mime = audioPart.inlineData.mimeType || '';
-                const rateMatch = mime.match(/rate=(\\d+)/i);
+                const rateMatch = mime.match(/rate=(\d+)/i);
                 const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
                 if (/pcm|l16/i.test(mime)) return pcmToWav(bytes, sampleRate);
                 return new Blob([bytes], { type: mime || 'audio/wav' });
