@@ -1,4 +1,5 @@
-name: Udelej APK
+name: Build Pokédex Kamera APK
+
 on:
   workflow_dispatch:
 
@@ -8,108 +9,112 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Priprav SDK a Android projekt s kamerou
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
-        run: |
-          set -e
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-          rm -rf app build.gradle settings.gradle gradle.properties gradlew gradle
-          mkdir -p app/src/main/java/com/pokedex/app app/src/main/res/values app/src/main/assets
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/pokedex/app
+          mkdir -p app/src/main/assets
 
           cat << 'EOF' > settings.gradle
-          rootProject.name = "PokedexKamera"
-          include(":app")
-          EOF
-
-          cat << 'EOF' > gradle.properties
-          android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx2g
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'PokedexKamera'
+          include ':app'
           EOF
 
           cat << 'EOF' > build.gradle
-          buildscript {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-              dependencies {
-                  classpath 'com.android.tools.build:gradle:8.3.2'
-              }
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
           }
-          allprojects {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
           EOF
 
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
           }
+
           android {
               namespace 'com.pokedex.app'
               compileSdk 34
+
               defaultConfig {
-                  applicationId "com.pokedex.app"
+                  applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
                   versionCode 1
-                  versionName "1.0"
+                  versionName '1.0'
               }
-              buildTypes {
-                  release {
-                      minifyEnabled false
-                  }
-              }
+
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
+                  encoding 'UTF-8'
               }
           }
-          configurations.all {
-              exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
-              exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
-              resolutionStrategy {
-                  force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
-                  force 'org.jetbrains.kotlin:kotlin-stdlib-common:1.8.22'
-              }
-          }
-          dependencies {
-              implementation 'androidx.appcompat:appcompat:1.7.0'
-              implementation 'androidx.core:core:1.13.1'
-          }
-          EOF
 
-          cat << 'EOF' > app/src/main/res/values/strings.xml
-          <resources>
-              <string name="app_name">Pokédex Kamera</string>
-          </resources>
+          dependencies {
+              // Sjednotí verze kotlin-stdlib, -jdk7 a -jdk8 (Duplicate class)
+              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.webkit:webkit:1.8.0'
+          }
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
+
               <application
-                  android:label="@string/app_name"
+                  android:allowBackup="false"
+                  android:label="Pokédex Kamera"
+                  android:theme="@style/Theme.AppCompat.Light.NoActionBar"
                   android:usesCleartextTraffic="true">
+
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true"
-                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+                      android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -126,64 +131,131 @@ jobs:
           import android.content.pm.PackageManager;
           import android.os.Bundle;
           import android.webkit.PermissionRequest;
+          import android.webkit.RenderProcessGoneDetail;
           import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-          import androidx.annotation.NonNull;
+
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
           import androidx.appcompat.app.AppCompatActivity;
-          import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
+          import androidx.webkit.WebViewAssetLoader;
 
           public class MainActivity extends AppCompatActivity {
-              private static final int REQ_CAMERA = 101;
+
+              private static final String HOST = "appassets.androidplatform.net";
+              private static final String START_URL = "https://" + HOST + "/assets/index.html";
+
               private WebView webView;
-              private boolean permissionAsked = false;
+              private PermissionRequest pendingRequest;
+
+              private final ActivityResultLauncher<String> cameraPermission =
+                      registerForActivityResult(
+                              new ActivityResultContracts.RequestPermission(),
+                              granted -> {
+                                  PermissionRequest request = pendingRequest;
+                                  pendingRequest = null;
+                                  if (request == null) {
+                                      return;
+                                  }
+                                  if (granted) {
+                                      grantCamera(request);
+                                  } else {
+                                      request.deny();
+                                  }
+                              });
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+
                   webView = new WebView(this);
-                  WebSettings s = webView.getSettings();
-                  s.setJavaScriptEnabled(true);
-                  s.setDomStorageEnabled(true);
-                  s.setAllowFileAccess(true);
-                  s.setMediaPlaybackRequiresUserGesture(false);
-                  webView.setWebViewClient(new WebViewClient());
+                  setContentView(webView);
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setAllowFileAccess(false);
+                  settings.setAllowContentAccess(false);
+
+                  // Stránka běží na https, takže getUserMedia funguje
+                  final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+                          .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                          .build();
+
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                          return loader.shouldInterceptRequest(request.getUrl());
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return !HOST.equals(request.getUrl().getHost());
+                      }
+
+                      @Override
+                      public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                          pendingRequest = null;
+                          webView = null;
+                          view.destroy();
+                          finish();
+                          return true;
+                      }
+                  });
+
                   webView.setWebChromeClient(new WebChromeClient() {
                       @Override
                       public void onPermissionRequest(final PermissionRequest request) {
-                          if (request == null) return;
-                          runOnUiThread(() -> {
-                              try {
-                                  request.grant(request.getResources());
-                              } catch (Exception ignored) {
-                              }
-                          });
+                          runOnUiThread(() -> handleWebPermission(request));
+                      }
+
+                      @Override
+                      public void onPermissionRequestCanceled(PermissionRequest request) {
+                          if (pendingRequest == request) {
+                              pendingRequest = null;
+                          }
                       }
                   });
-                  setContentView(webView);
-                  webView.loadUrl("file:///android_asset/index.html");
 
-                  if (!permissionAsked && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                          != PackageManager.PERMISSION_GRANTED) {
-                      permissionAsked = true;
-                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                  webView.loadUrl(START_URL);
+              }
+
+              private void handleWebPermission(PermissionRequest request) {
+                  boolean wantsCamera = false;
+                  for (String resource : request.getResources()) {
+                      if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
+                          wantsCamera = true;
+                      }
+                  }
+
+                  if (!wantsCamera || !HOST.equals(request.getOrigin().getHost())) {
+                      request.deny();
+                      return;
+                  }
+
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                          == PackageManager.PERMISSION_GRANTED) {
+                      grantCamera(request);
+                  } else if (pendingRequest == null) {
+                      pendingRequest = request;
+                      cameraPermission.launch(Manifest.permission.CAMERA);
+                  } else {
+                      request.deny();
                   }
               }
 
-              @Override
-              public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-                  if (requestCode == REQ_CAMERA && webView != null) {
-                      webView.post(() -> webView.reload());
-                  }
+              private void grantCamera(PermissionRequest request) {
+                  request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
               }
 
               @Override
               protected void onDestroy() {
                   if (webView != null) {
-                      webView.stopLoading();
                       webView.destroy();
                       webView = null;
                   }
@@ -193,73 +265,113 @@ jobs:
           EOF
 
           cat << 'EOF' > app/src/main/assets/index.html
-          <!doctype html>
+          <!DOCTYPE html>
           <html lang="cs">
           <head>
             <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
             <style>
-              body{font-family:sans-serif;background:#111;color:#fff;margin:0;padding:16px;text-align:center}
-              video{width:100%;max-height:55vh;border-radius:12px;background:#000;object-fit:cover}
-              button,input{margin-top:12px;padding:12px 16px;font-size:16px;border-radius:10px;border:0}
-              button{background:#e11d48;color:#fff;font-weight:700}
-              #out{margin-top:16px;text-align:left;background:#1e1e1e;padding:14px;border-radius:12px}
+              body { margin: 0; padding: 16px; font-family: sans-serif; background: #b71c1c; color: #fff; text-align: center; }
+              video { width: 100%; max-height: 45vh; background: #000; border-radius: 12px; object-fit: cover; }
+              input, button { font-size: 16px; padding: 12px; border: 0; border-radius: 8px; margin: 6px 2px; }
+              button { background: #ffeb3b; color: #000; font-weight: bold; }
+              #card { background: #fff; color: #000; border-radius: 12px; padding: 12px; margin-top: 10px; }
+              #sprite { width: 160px; height: 160px; }
             </style>
           </head>
           <body>
             <h2>Pokédex Kamera</h2>
-            <video id="cam" autoplay playsinline muted></video>
-            <div>
-              <button id="startCam" type="button">Zapnout kameru</button>
-              <button id="snap" type="button">Vyfotit a najít</button>
-              <input id="name" placeholder="Napiš jméno (např. pikachu)">
-              <button id="search" type="button">Hledat</button>
+            <video id="video" autoplay playsinline muted></video>
+            <div><button id="start" type="button">Zapnout kameru</button></div>
+
+            <form id="form">
+              <input id="name" placeholder="např. pikachu" autocomplete="off" autocapitalize="none">
+              <button type="submit">Hledat</button>
+            </form>
+
+            <p id="status"></p>
+            <div id="card" hidden>
+              <h3 id="title"></h3>
+              <img id="sprite" alt="">
+              <p id="info"></p>
             </div>
-            <div id="out">Připraveno.</div>
+
             <script>
-              const cam = document.getElementById('cam');
-              const out = document.getElementById('out');
+              const $ = (id) => document.getElementById(id);
+              let stream = null;
+              let starting = false;
+
               async function startCamera() {
+                if (stream || starting) return;
+                starting = true;
                 try {
-                  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                    out.textContent = 'WebView nepodporuje getUserMedia, ale PokéAPI funguje.';
-                    return;
-                  }
-                  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-                  cam.srcObject = stream;
-                  out.textContent = 'Kamera běží.';
+                  stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' } },
+                    audio: false
+                  });
+                  $('video').srcObject = stream;
+                  $('status').textContent = '';
                 } catch (e) {
-                  out.textContent = 'Kamera nedostupná: ' + (e && e.message ? e.message : e);
+                  $('status').textContent = 'Kameru nelze spustit: ' + e.name;
+                } finally {
+                  starting = false;
                 }
               }
-              async function loadPoke(q) {
-                const name = (q || '').trim().toLowerCase();
+
+              function stopCamera() {
+                if (!stream) return;
+                stream.getTracks().forEach((t) => t.stop());
+                stream = null;
+                $('video').srcObject = null;
+              }
+
+              $('start').addEventListener('click', startCamera);
+              document.addEventListener('visibilitychange', () => {
+                if (document.hidden) stopCamera();
+              });
+
+              $('form').addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const name = $('name').value.trim().toLowerCase();
                 if (!name) return;
-                out.textContent = 'Hledám ' + name + '…';
+                $('card').hidden = true;
+                $('status').textContent = 'Hledám…';
                 try {
-                  const r = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
-                  if (!r.ok) { out.textContent = 'Nenalezeno. Zkus anglické jméno.'; return; }
-                  const d = await r.json();
-                  const types = d.types.map(t => t.type.name).join(', ');
-                  out.innerHTML = '<b>#' + d.id + ' ' + d.name.toUpperCase() + '</b><br>Typy: ' + types + '<br>Výška: ' + (d.height/10) + ' m, Váha: ' + (d.weight/10) + ' kg';
+                  const res = await fetch('https://pokeapi.co/api/v2/pokemon/' + encodeURIComponent(name));
+                  if (!res.ok) {
+                    throw new Error(res.status === 404 ? 'Pokémon nenalezen' : 'Chyba ' + res.status);
+                  }
+                  const p = await res.json();
+                  $('title').textContent = '#' + p.id + ' ' + p.name;
+                  $('sprite').src = p.sprites.front_default || '';
+                  $('info').textContent =
+                    'Typ: ' + p.types.map((t) => t.type.name).join(', ') +
+                    ' | Výška: ' + (p.height / 10) + ' m' +
+                    ' | Váha: ' + (p.weight / 10) + ' kg';
+                  $('card').hidden = false;
+                  $('status').textContent = '';
                 } catch (e) {
-                  out.textContent = 'Chyba sítě: ' + (e && e.message ? e.message : e);
+                  $('status').textContent = e.message;
                 }
-              }
-              document.getElementById('startCam').onclick = startCamera;
-              document.getElementById('search').onclick = () => loadPoke(document.getElementById('name').value);
-              document.getElementById('snap').onclick = () => loadPoke(document.getElementById('name').value || 'pikachu');
+              });
             </script>
           </body>
           </html>
           EOF
 
-          GRADLE_VER="8.7"
-          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VER}-bin.zip" -o /tmp/gradle.zip
-          unzip -q /tmp/gradle.zip -d /tmp/gradle-bin
-          /tmp/gradle-bin/gradle-${GRADLE_VER}/bin/gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+      - name: Download Gradle 8.7
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: pokedex-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
