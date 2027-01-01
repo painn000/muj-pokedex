@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName '1.4'
+                  versionCode 6
+                  versionName '1.5'
               }
 
               compileOptions {
@@ -275,6 +275,7 @@ jobs:
 
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
                   settings.setMediaPlaybackRequiresUserGesture(false);
                   settings.setAllowFileAccess(false);
                   settings.setAllowContentAccess(false);
@@ -506,11 +507,17 @@ jobs:
           </head>
           <body>
             <h2>Pokédex Kamera</h2>
-            <video id="video" autoplay playsinline muted></video>
+            <video id="video" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
             <div>
               <button id="start" type="button">Zapnout kameru</button>
               <button id="shot" type="button" disabled>📸 Vyfotit</button>
             </div>
+            <button id="live" type="button" hidden>🔍 Skenovat dalšího</button>
+            <details id="settings">
+              <summary>⚙️ Klíč pro rozpoznávání (Gemini)</summary>
+              <input id="key" type="password" placeholder="vlož API klíč" autocomplete="off">
+              <button id="saveKey" type="button">Uložit klíč</button>
+            </details>
             <img id="photo" alt="Vyfocený snímek" hidden>
 
             <form id="form">
@@ -568,6 +575,7 @@ jobs:
                 stream = null;
                 $('video').srcObject = null;
                 $('shot').disabled = true;
+                stopScan();
               }
 
               const simplify = (text) => ' ' + text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -588,10 +596,7 @@ jobs:
 
               window.onOcr = async (lines) => {
                 try {
-                  if (!names) {
-                    const data = await get(API + 'pokemon-species?limit=2000');
-                    names = data.results.map((x) => x.name);
-                  }
+                  await loadNames();
                   const name = findName(lines);
                   if (!name) {
                     status('Jméno jsem nepřečetl. Vyfoť kartu zblízka, rovně a bez odlesků.');
@@ -604,6 +609,135 @@ jobs:
                   status('Vyhledání se nepodařilo: ' + e.message);
                 }
               };
+
+              const MODEL = 'gemini-3.5-flash-lite';
+              const MAX_TRIES = 12;
+              let scanTimer = null;
+              let scanning = false;
+              let tries = 0;
+              let scanRound = 0;
+
+              function readKey() {
+                try { return localStorage.getItem('geminiKey') || ''; } catch (e) { return ''; }
+              }
+              let apiKey = readKey();
+
+              async function gemini(parts) {
+                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                  body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: 'application/json' } })
+                });
+                if (!res.ok) {
+                  const error = new Error(res.status === 429 ? 'Vyčerpaný limit Gemini, zkus to později.'
+                    : res.status === 400 || res.status === 403 ? 'Gemini odmítlo požadavek. Zkontroluj klíč.'
+                    : 'Gemini neodpovídá (chyba ' + res.status + ')');
+                  error.status = res.status;
+                  throw error;
+                }
+                const data = await res.json();
+                return JSON.parse(data.candidates[0].content.parts.filter((x) => !x.thought).map((x) => x.text).join(''));
+              }
+
+              async function loadNames() {
+                if (!names) {
+                  const data = await get(API + 'pokemon-species?limit=2000');
+                  names = data.results.map((x) => x.name);
+                }
+              }
+
+              function frame() {
+                const video = $('video');
+                const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(video.videoWidth * scale);
+                canvas.height = Math.round(video.videoHeight * scale);
+                canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+                return canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+              }
+
+              async function identify(base64) {
+                const answer = await gemini([
+                  { text: 'Which Pokémon is shown in this photo (figure, plush, card, drawing or screen)? ' +
+                    'Reply as JSON {"pokemon": "english-species-name"} in the PokeAPI format. ' +
+                    'Use an empty string if there is no Pokémon or you are not sure.' },
+                  { inline_data: { mime_type: 'image/jpeg', data: base64 } }
+                ]);
+                const name = String(answer.pokemon || '').toLowerCase();
+                if (!name) return null;
+                await loadNames();
+                return names.includes(name) ? name : null;
+              }
+
+              function found(name) {
+                stopScan();
+                $('name').value = name;
+                $('form').requestSubmit();
+              }
+
+              function stopScan() {
+                scanRound++;
+                clearTimeout(scanTimer);
+                scanning = false;
+                $('live').hidden = !stream || !apiKey;
+              }
+
+              function startScan() {
+                stopScan();
+                if (!stream || !apiKey) return;
+                scanning = true;
+                tries = 0;
+                $('live').hidden = true;
+                status('Hledám Pokémona v obraze…');
+                scanTimer = setTimeout(scan, 1000);
+              }
+
+              async function scan() {
+                const round = scanRound;
+                if (!scanning || !stream) return;
+                tries++;
+                try {
+                  const name = await identify(frame());
+                  if (round !== scanRound) return;
+                  if (name) return found(name);
+                  status('Zatím nic nevidím, namiř na Pokémona zblízka…');
+                } catch (e) {
+                  if (round !== scanRound) return;
+                  status(e.message);
+                  if (e.status === 400 || e.status === 403 || e.status === 429) return stopScan();
+                }
+                if (tries >= MAX_TRIES) {
+                  stopScan();
+                  status('Nic jsem nepoznal. Klepni na Skenovat dalšího.');
+                  return;
+                }
+                scanTimer = setTimeout(scan, 5000);
+              }
+
+              // Přeloží všechny popisky ve výsledku jedním dotazem
+              async function translatePage(id) {
+                if (!apiKey) return;
+                const nodes = Array.from($('result').querySelectorAll('td, p, b, div, summary, h4'))
+                  .filter((n) => !n.children.length && /[a-z]{3}/i.test(n.textContent));
+                if (!nodes.length) return;
+                const texts = {};
+                nodes.forEach((n, i) => { texts[i] = n.textContent; });
+                const czech = await gemini([{ text: 'Translate the English parts of each value into Czech. ' +
+                  'These are Pokédex labels, move names and ability texts. Keep Pokémon names unchanged, keep numbers, ' +
+                  'keep text that is already Czech. Return JSON with exactly the same keys.\n' + JSON.stringify(texts) }]);
+                if (id !== searchId) return;
+                nodes.forEach((n, i) => { if (typeof czech[i] === 'string') n.textContent = czech[i]; });
+              }
+
+              $('key').value = apiKey;
+              $('saveKey').addEventListener('click', () => {
+                apiKey = $('key').value.trim();
+                try { localStorage.setItem('geminiKey', apiKey); } catch (e) { /* jen do zavření aplikace */ }
+                $('settings').open = false;
+                status('Klíč uložen');
+                startScan();
+              });
+              $('live').addEventListener('click', startScan);
 
               function takePhoto() {
                 const video = $('video');
@@ -618,14 +752,26 @@ jobs:
                 if (window.Android) {
                   const base64 = data.split(',')[1];
                   window.Android.savePhoto(base64);
-                  status('Čtu jméno z karty…');
-                  window.Android.recognize(base64);
+                }
+                stopScan();
+                if (apiKey) {
+                  status('Poznávám Pokémona…');
+                  identify(frame()).then((name) => {
+                    if (name) found(name);
+                    else status('Pokémona jsem nepoznal, zkus to blíž a s lepším světlem.');
+                  }).catch((e) => status(e.message));
+                } else if (window.Android) {
+                  status('Bez klíče umím jen přečíst jméno z karty…');
+                  window.Android.recognize(data.split(',')[1]);
                 }
               }
 
               $('start').addEventListener('click', startCamera);
               $('shot').addEventListener('click', takePhoto);
-              $('video').addEventListener('playing', () => { $('shot').disabled = false; });
+              $('video').addEventListener('playing', () => {
+                $('shot').disabled = false;
+                startScan();
+              });
               document.addEventListener('visibilitychange', () => {
                 if (document.hidden) stopCamera();
               });
@@ -645,6 +791,11 @@ jobs:
 
               async function translate(text) {
                 try {
+                  if (apiKey) {
+                    const answer = await gemini([{ text: 'Translate into natural Czech, keep Pokémon names. ' +
+                      'Return JSON {"cs": "..."}.\n' + text }]);
+                    return answer.cs || '';
+                  }
                   const data = await get('https://api.mymemory.translated.net/get?langpair=en|cs&q=' +
                     encodeURIComponent(text));
                   return Number(data.responseStatus) === 200 ? data.responseData.translatedText : '';
@@ -878,6 +1029,11 @@ jobs:
                   const results = await Promise.allSettled([weaknesses(p, id), abilities(p, id), species(p, id)]);
                   if (id !== searchId) return;
                   status(results.some((r) => r.status === 'rejected') ? 'Část údajů se nepodařilo načíst' : '');
+                  try {
+                    await translatePage(id);
+                  } catch (e) {
+                    if (id === searchId) status('Popisky se nepřeložily: ' + e.message);
+                  }
                   await narrate(p, id);
                 } catch (e) {
                   if (id === searchId) status(e.message);
