@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 6
-                  versionName '1.5'
+                  versionCode 7
+                  versionName '1.6'
               }
 
               compileOptions {
@@ -776,15 +776,66 @@ jobs:
                 if (document.hidden) stopCamera();
               });
 
-              function speak() {
-                if (!window.Android || !narration) return;
-                const problem = window.Android.speak(narration);
-                if (problem) status(problem);
+              const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+              let player = null;
+              let speechId = 0;
+              let spoken = { text: '', url: '' };
+
+              function phoneSpeak(text, note) {
+                if (!window.Android) return;
+                const problem = window.Android.speak(text);
+                status(problem || note);
+              }
+
+              async function naturalVoice(text) {
+                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+                  body: JSON.stringify({
+                    contents: [{ role: 'user', parts: [{ text,
+                      speech_metadata: { style: 'warm, lively Czech storyteller, natural conversational pace' } }] }],
+                    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: 'Sulafat' } } }
+                  })
+                });
+                if (!res.ok) throw new Error(res.status === 429 ? 'vyčerpaný limit' : 'chyba ' + res.status);
+                const data = await res.json();
+                const raw = atob(data.candidates[0].content.parts[0].inlineData.data);
+                const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+                return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+              }
+
+              async function speak() {
+                if (!narration) return;
+                stopSpeaking();
+                const text = narration;
+                const id = speechId;
+                if (!apiKey) return phoneSpeak(text, '');
+                try {
+                  if (spoken.text !== text) {
+                    status('Připravuju hlas…');
+                    const url = await naturalVoice(text);
+                    if (id !== speechId) return URL.revokeObjectURL(url);
+                    if (spoken.url) URL.revokeObjectURL(spoken.url);
+                    spoken = { text, url };
+                  }
+                  player = new Audio(spoken.url);
+                  await player.play();
+                  status('');
+                } catch (e) {
+                  if (id !== speechId) return;
+                  phoneSpeak(text, 'Přirozený hlas teď nejde (' + e.message + '), čtu hlasem telefonu.');
+                }
               }
 
               function stopSpeaking() {
+                speechId++;
+                if (player) player.pause();
                 if (window.Android) window.Android.stopSpeaking();
               }
+
+              document.addEventListener('visibilitychange', () => {
+                if (document.hidden) stopSpeaking();
+              });
 
               $('say').addEventListener('click', speak);
               $('stop').addEventListener('click', stopSpeaking);
