@@ -712,44 +712,32 @@ jobs:
               };
 
               const MODEL = 'gemini-3.5-flash-lite';
-              const SCAN_INTERVAL = 3500;
+              const MAX_TRIES = 12;
               let scanTimer = null;
               let scanning = false;
               let tries = 0;
               let scanRound = 0;
-              let recentCandidates = [];
 
               function readKey() {
                 try { return localStorage.getItem('geminiKey') || ''; } catch (e) { return ''; }
               }
               let apiKey = readKey();
 
-              const VISION_MODEL = 'gemini-3.8-flash';
-
-              async function gemini(parts, responseSchema, model = MODEL) {
-                const generationConfig = { responseMimeType: 'application/json' };
-                if (responseSchema) generationConfig.responseSchema = responseSchema;
-                if (model === VISION_MODEL) generationConfig.temperature = 0.1;
-                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+              async function gemini(parts) {
+                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-                  body: JSON.stringify({ contents: [{ parts }], generationConfig })
+                  body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: 'application/json' } })
                 });
                 if (!res.ok) {
-                  let detail = '';
-                  try { detail = (await res.json()).error?.message || ''; } catch (e) { /* bez detailu */ }
                   const error = new Error(res.status === 429 ? 'Vyčerpaný limit Gemini, zkus to později.'
-                    : res.status === 400 || res.status === 403 ? 'Gemini odmítlo požadavek. ' + detail
-                    : 'Gemini neodpovídá (chyba ' + res.status + ') ' + detail);
+                    : res.status === 400 || res.status === 403 ? 'Gemini odmítlo požadavek. Zkontroluj klíč.'
+                    : 'Gemini neodpovídá (chyba ' + res.status + ')');
                   error.status = res.status;
                   throw error;
                 }
                 const data = await res.json();
-                const partsOut = data.candidates?.[0]?.content?.parts || [];
-                const output = partsOut.filter((x) => !x.thought).map((x) => x.text || '').join('').trim();
-                if (!output) throw new Error('Gemini neposlalo výsledek rozpoznání. Zkus Pokémona vyfotit znovu.');
-                try { return JSON.parse(output); }
-                catch (e) { throw new Error('Gemini vrátilo nečitelný výsledek. Zkus skenování znovu.'); }
+                return JSON.parse(data.candidates[0].content.parts.filter((x) => !x.thought).map((x) => x.text).join(''));
               }
 
               async function loadNames() {
@@ -772,30 +760,15 @@ jobs:
 
               async function identify(base64) {
                 const answer = await gemini([
-                  { text: 'You are an expert Pokémon visual recognition system. Inspect the IMAGE itself, not just any printed words. Identify the single most prominent Pokémon that is actually visible. Images may show a Pokémon card, toy, plush, figurine, drawing, book, screen or game. ' +
-                    'Use silhouette, proportions, colors, eyes, ears, muzzle, limbs, tail, markings and other visual anatomy. For a card, identify the Pokémon illustrated in the artwork, not the card title, attacks, trainer, energy symbols or background decorations. ' +
-                    'Return only an official PokeAPI base species name in lowercase English. For regional, Mega, Gigantamax, shiny or other alternate forms return the underlying species. Examples: Mr. Mime = mr-mime, Farfetch’d = farfetchd. ' +
-                    'If several Pokémon are present, choose the largest and clearest one near the center. Never guess from a vague shape, a logo, text alone or a tiny background detail. If no Pokémon is clearly identifiable, set visible to false, pokemon to an empty string and confidence to 0. ' +
-                    'Confidence must reflect how clearly the visual features match the species, not how familiar the name is.' },
+                  { text: 'Which Pokémon is shown in this photo (figure, plush, card, drawing or screen)? ' +
+                    'Reply as JSON {"pokemon": "english-species-name"} in the PokeAPI format. ' +
+                    'Use an empty string if there is no Pokémon or you are not sure.' },
                   { inline_data: { mime_type: 'image/jpeg', data: base64 } }
-                ], {
-                  type: 'OBJECT',
-                  properties: {
-                    pokemon: { type: 'STRING', description: 'Official lowercase PokeAPI base species name, or empty string if uncertain.' },
-                    visible: { type: 'BOOLEAN', description: 'True only when a Pokémon is clearly visible.' },
-                    confidence: { type: 'NUMBER', description: 'Visual identification confidence from 0 to 1.' }
-                  },
-                  required: ['pokemon', 'visible', 'confidence']
-                }, VISION_MODEL);
-                const raw = String(answer.pokemon || '').toLowerCase().trim();
-                if (!raw || answer.visible !== true || Number(answer.confidence) < 0.60) return null;
+                ]);
+                const name = String(answer.pokemon || '').toLowerCase();
+                if (!name) return null;
                 await loadNames();
-                const cleaned = raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
-                  .replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
-                if (names.includes(cleaned)) return cleaned;
-                const compact = cleaned.replace(/-/g, '');
-                const match = names.find((name) => name.replace(/-/g, '') === compact);
-                return match || null;
+                return names.includes(name) ? name : null;
               }
 
               function found(name) {
@@ -811,21 +784,14 @@ jobs:
                 $('live').hidden = !stream || !apiKey;
               }
 
-              // Průběžné rozpoznávání živého obrazu. Stejný výsledek musí potvrdit
-              // alespoň dva ze tří po sobě jdoucích snímků.
               function startScan() {
                 stopScan();
-                if (!stream || !apiKey) {
-                  $('live').hidden = !stream;
-                  if (stream) status('Pro živé rozpoznávání vlož a ulož Gemini API klíč v Nastavení.');
-                  return;
-                }
+                if (!stream || !apiKey) return;
                 scanning = true;
                 tries = 0;
-                recentCandidates = [];
                 $('live').hidden = true;
-                status('Živý skener běží – pomalu namiř na jednoho Pokémona…');
-                scanTimer = setTimeout(scan, 700);
+                status('Hledám Pokémona v obraze…');
+                scanTimer = setTimeout(scan, 1000);
               }
 
               async function scan() {
@@ -835,26 +801,19 @@ jobs:
                 try {
                   const name = await identify(frame());
                   if (round !== scanRound) return;
-                  recentCandidates.push(name || null);
-                  if (recentCandidates.length > 3) recentCandidates.shift();
-                  if (name && recentCandidates.filter((candidate) => candidate === name).length >= 2) {
-                    return found(name);
-                  }
-                  status(name
-                    ? 'Možná ' + nice(name) + ' – ještě ověřuji, aby Pokédex nespletl Pokémona…'
-                    : 'Zatím si nejsem jistý. Namiř na Pokémona zblízka a zkus omezit pozadí.');
+                  if (name) return found(name);
+                  status('Zatím nic nevidím, namiř na Pokémona zblízka…');
                 } catch (e) {
                   if (round !== scanRound) return;
                   status(e.message);
-                  if (e.status === 400 || e.status === 403) {
-                    stopScan();
-                    $('live').hidden = false;
-                    return;
-                  }
-                  if (e.status === 429) status('Gemini má dočasně vyčerpaný limit. Zkusím to znovu za chvíli…');
+                  if (e.status === 400 || e.status === 403 || e.status === 429) return stopScan();
                 }
-                if (!scanning || round !== scanRound) return;
-                scanTimer = setTimeout(scan, SCAN_INTERVAL);
+                if (tries >= MAX_TRIES) {
+                  stopScan();
+                  status('Nic jsem nepoznal. Klepni na Skenovat dalšího.');
+                  return;
+                }
+                scanTimer = setTimeout(scan, 5000);
               }
 
               // Přeloží všechny popisky ve výsledku jedním dotazem
@@ -897,12 +856,15 @@ jobs:
                   window.Android.savePhoto(base64);
                 }
                 stopScan();
-                if (!apiKey && window.Android) {
-                  status('Čtu text na kartě přímo v telefonu…');
+                if (apiKey) {
+                  status('Poznávám Pokémona…');
+                  identify(frame()).then((name) => {
+                    if (name) found(name);
+                    else status('Pokémona jsem nepoznal, zkus to blíž a s lepším světlem.');
+                  }).catch((e) => status(e.message));
+                } else if (window.Android) {
+                  status('Bez klíče umím jen přečíst jméno z karty…');
                   window.Android.recognize(data.split(',')[1]);
-                } else if (apiKey) {
-                  status('Fotka uložena. Živý skener pokračuje.');
-                  startScan();
                 }
               }
 
