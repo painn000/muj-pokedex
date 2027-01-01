@@ -118,8 +118,6 @@ jobs:
           </vector>
           EOF
 
-          cat << 'EOF' > app/src/main/res/drawable/ic_foreground.xml          EOF
-
           cat << 'EOF' > app/src/main/res/drawable/ic_foreground.xml
 <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
