@@ -901,7 +901,7 @@ jobs:
                 if (document.hidden) stopCamera();
               });
 
-              const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+              const TTS_MODEL = 'gemini-3.8-flash-tts';
               let player = null;
               let speechId = 0;
               let spoken = { text: '', url: '' };
@@ -928,7 +928,7 @@ jobs:
                 phone.forEach((name, i) => { el('option', 'Telefon – hlas ' + (i + 1), list).value = PHONE + name; });
                 list.value = prefs.voice;
                 // Hlas telefonu se mohl načíst později, volbu nepřepisujeme
-                if (list.selectedIndex < 0) list.value = PHONE;
+                if (list.selectedIndex < 0) { prefs.voice = 'Sulafat'; list.value = 'Sulafat'; savePrefs(); }
               }
 
               function phoneSpeak(text, note) {
@@ -938,13 +938,51 @@ jobs:
                 status(problem || note);
               }
 
+              let voiceDbPromise = null;
+              function openVoiceDb() {
+                if (!window.indexedDB) return Promise.resolve(null);
+                if (!voiceDbPromise) voiceDbPromise = new Promise((resolve) => {
+                  const request = indexedDB.open('pokedex-voice-cache', 1);
+                  request.onupgradeneeded = () => {
+                    if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio');
+                  };
+                  request.onsuccess = () => resolve(request.result);
+                  request.onerror = () => resolve(null);
+                });
+                return voiceDbPromise;
+              }
+              async function cachedVoice(key) {
+                try {
+                  const db = await openVoiceDb();
+                  if (!db) return null;
+                  return await new Promise((resolve) => {
+                    const request = db.transaction('audio', 'readonly').objectStore('audio').get(key);
+                    request.onsuccess = () => resolve(request.result || null);
+                    request.onerror = () => resolve(null);
+                  });
+                } catch (e) { return null; }
+              }
+              async function saveVoice(key, blob) {
+                try {
+                  const db = await openVoiceDb();
+                  if (!db) return;
+                  await new Promise((resolve) => {
+                    const tx = db.transaction('audio', 'readwrite');
+                    tx.objectStore('audio').put(blob, key);
+                    tx.oncomplete = resolve;
+                    tx.onerror = resolve;
+                    tx.onabort = resolve;
+                  });
+                } catch (e) { /* cache není podmínkou přehrání */ }
+              }
+
               async function naturalVoice(text) {
                 const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({
                     contents: [{ role: 'user', parts: [{ text,
-                      speech_metadata: { style: 'expressive Czech Pokédex narrator, warm and friendly adventure storyteller, lively but not exaggerated, confident and engaging delivery, clear native Czech pronunciation, natural conversational pace, gentle dramatic emphasis on Pokémon names and remarkable abilities' } }] }],
+                      speech_metadata: { style: 'Speak in Czech as a warm, confident, expressive Pokédex narrator. Use clear native Czech pronunciation, natural conversational pacing, friendly wonder and subtle dramatic emphasis on Pokémon names and abilities. Keep it natural, not robotic or exaggerated.' } }] }],
                     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: prefs.voice } } }
                   })
                 });
@@ -954,7 +992,7 @@ jobs:
                     const errorData = await res.json();
                     detail = errorData.error && errorData.error.message ? ': ' + errorData.error.message : '';
                   } catch (ignored) {}
-                  throw new Error((res.status === 429 ? 'Gemini limit 429' : 'chyba HTTP ' + res.status) + detail);
+                  throw new Error((res.status === 429 ? 'Gemini vyčerpal limit' : 'chyba HTTP ' + res.status) + detail);
                 }
                 const data = await res.json();
                 const audioPart = data.candidates && data.candidates[0] &&
@@ -962,8 +1000,8 @@ jobs:
                   data.candidates[0].content.parts.find((part) => part.inlineData && part.inlineData.data);
                 if (!audioPart) throw new Error('Gemini neposlalo zvuková data');
                 const raw = atob(audioPart.inlineData.data);
-                const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-                return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+                const bytes = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+                return new Blob([bytes], { type: audioPart.inlineData.mimeType || 'audio/wav' });
               }
 
               async function speak(sample) {
@@ -977,11 +1015,16 @@ jobs:
                   return;
                 }
                 try {
-                  const cacheId = prefs.voice + '|' + text;
+                  const cacheId = TTS_MODEL + '|' + prefs.voice + '|' + text;
                   if (spoken.text !== cacheId) {
-                    status('Připravuju hlas…');
-                    const url = await naturalVoice(text);
-                    if (id !== speechId) return URL.revokeObjectURL(url);
+                    status('Připravuju přirozený hlas Gemini…');
+                    let audioBlob = await cachedVoice(cacheId);
+                    if (!audioBlob) {
+                      audioBlob = await naturalVoice(text);
+                      await saveVoice(cacheId, audioBlob);
+                    }
+                    if (id !== speechId) return;
+                    const url = URL.createObjectURL(audioBlob);
                     if (spoken.url) URL.revokeObjectURL(spoken.url);
                     spoken = { text: cacheId, url };
                   }
