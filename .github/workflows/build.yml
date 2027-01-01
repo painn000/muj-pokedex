@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 7
-                  versionName '1.6'
+                  versionCode 8
+                  versionName '2.0'
               }
 
               compileOptions {
@@ -196,6 +196,7 @@ jobs:
           import android.os.Environment;
           import android.provider.MediaStore;
           import android.speech.tts.TextToSpeech;
+          import android.speech.tts.Voice;
           import android.util.Base64;
           import android.webkit.JavascriptInterface;
           import android.webkit.PermissionRequest;
@@ -367,10 +368,39 @@ jobs:
                   }
 
                   @JavascriptInterface
-                  public String speak(String text) {
+                  public String getVoices() {
+                      JSONArray names = new JSONArray();
+                      try {
+                          if (tts != null && ttsReady) {
+                              for (Voice voice : tts.getVoices()) {
+                                  if ("cs".equals(voice.getLocale().getLanguage())) {
+                                      names.put(voice.getName());
+                                  }
+                              }
+                          }
+                      } catch (Exception ignored) {
+                          // některé hlasové služby seznam neposkytují
+                      }
+                      return names.toString();
+                  }
+
+                  @JavascriptInterface
+                  public String speak(String text, String voiceName, float rate, float pitch) {
                       if (tts == null || !ttsReady) {
                           return "Český hlas není připravený. Zkontroluj převod textu na řeč v nastavení telefonu.";
                       }
+                      tts.setLanguage(new Locale("cs", "CZ"));
+                      try {
+                          for (Voice voice : tts.getVoices()) {
+                              if (voice.getName().equals(voiceName)) {
+                                  tts.setVoice(voice);
+                              }
+                          }
+                      } catch (Exception ignored) {
+                          // zůstane výchozí hlas
+                      }
+                      tts.setSpeechRate(rate);
+                      tts.setPitch(pitch);
                       tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pokedex");
                       return "";
                   }
@@ -474,63 +504,114 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
             <style>
+              :root { --accent: #2dd4bf; --glass: #ffffff10; --line: #ffffff1c; }
               * { box-sizing: border-box; }
-              body { margin: 0 auto; max-width: 600px; padding: 16px; font-family: sans-serif; color: #e2e8f0; text-align: center;
-                background: linear-gradient(160deg, #0f172a, #1e1b4b) fixed; min-height: 100vh; }
-              h2 { margin: 4px 0 14px; font-size: 24px; letter-spacing: .5px; }
-              video, #photo { width: 100%; max-height: 42vh; background: #020617; border-radius: 24px; object-fit: cover;
-                border: 2px solid #334155; box-shadow: 0 10px 30px #0008; }
-              #photo { object-fit: contain; margin-top: 8px; max-height: 24vh; }
-              input, button { font-size: 16px; padding: 13px 18px; border: 0; border-radius: 999px; margin: 6px 3px; }
-              button { background: linear-gradient(135deg, #2dd4bf, #6366f1); color: #fff; font-weight: bold;
-                box-shadow: 0 4px 14px #6366f155; }
-              button:active { transform: scale(.96); }
+              [hidden] { display: none !important; }
+              body { margin: 0 auto; max-width: 600px; padding: 16px 16px 110px; font-family: sans-serif; color: #eef2ff;
+                background: radial-gradient(circle at 20% 0%, #312e81, transparent 55%), #0b1020; background-attachment: fixed; min-height: 100vh; }
+              header h2 { margin: 6px 0 2px; font-size: 30px; letter-spacing: -.5px; }
+              header span { color: #94a3b8; font-size: 14px; }
+              .view { position: relative; margin-top: 14px; border-radius: 30px; overflow: hidden; background: #020617; border: 1px solid var(--line); }
+              video { display: block; width: 100%; height: 52vh; object-fit: cover; }
+              .view.on::after { content: ''; position: absolute; left: 8%; right: 8%; height: 3px; border-radius: 3px; background: var(--accent);
+                box-shadow: 0 0 18px 4px var(--accent); animation: sweep 2.4s ease-in-out infinite alternate; }
+              @keyframes sweep { from { top: 10%; } to { top: 90%; } }
+              input, select, button { font: inherit; border: 1px solid var(--line); border-radius: 18px; padding: 14px 18px; color: #eef2ff; background: #1a2138; }
+              button { font-weight: bold; transition: transform .25s cubic-bezier(.3,2,.5,1); }
+              button:active { transform: scale(.94); }
               button:disabled { opacity: .4; }
-              #form { display: flex; margin-top: 8px; }
-              input { flex: 1; min-width: 0; background: #1e293b; color: #fff; border: 1px solid #475569; }
-              section { background: #ffffff12; border: 1px solid #ffffff1f; border-radius: 20px; padding: 16px;
-                margin-top: 12px; text-align: left; line-height: 1.5; animation: rise .35s ease; }
-              @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
-              h3, h4 { margin: 0 0 10px; text-align: center; }
-              h3 { text-transform: capitalize; font-size: 24px; }
-              h4 { color: #5eead4; }
+              button.main { border: 0; color: #06121f; background: var(--accent); }
+              .row { display: flex; gap: 10px; margin-top: 12px; }
+              .row > * { flex: 1; min-width: 0; }
+              .row > .fit { flex: 0 0 auto; }
+              #live { width: 100%; margin-top: 10px; }
+              #photo { display: block; height: 90px; margin: 12px auto 0; border-radius: 16px; }
+              section, .panel { background: var(--glass); border: 1px solid var(--line); border-radius: 26px; padding: 18px; margin-top: 12px;
+                line-height: 1.5; backdrop-filter: blur(16px); animation: rise .4s ease both; }
+              @keyframes rise { from { opacity: 0; transform: translateY(16px); } }
+              h3, h4 { margin: 0 0 12px; }
+              h3 { text-transform: capitalize; font-size: 28px; text-align: center; }
+              h4 { color: var(--accent); }
               .imgs { text-align: center; }
-              .imgs img { width: 48%; filter: drop-shadow(0 8px 12px #0009); }
+              .imgs img { width: 49%; filter: drop-shadow(0 10px 18px #000a); }
               table { width: 100%; border-collapse: collapse; }
-              td { padding: 7px 4px; border-bottom: 1px solid #ffffff1a; vertical-align: middle; }
+              td { padding: 8px 4px; border-bottom: 1px solid var(--line); vertical-align: middle; }
               td:first-child { color: #94a3b8; }
-              .bar { width: 100%; min-width: 120px; height: 8px; border-radius: 8px; background: #ffffff1a; overflow: hidden; }
-              .bar div { height: 100%; background: linear-gradient(90deg, #2dd4bf, #818cf8); }
+              table.tiles, table.tiles tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+              table.tiles tbody { grid-column: 1 / -1; }
+              table.tiles tr { display: flex; flex-direction: column; background: var(--glass); border-radius: 18px; padding: 10px 14px; }
+              table.tiles td { border: 0; padding: 0; }
+              table.tiles td + td { font-size: 19px; font-weight: bold; }
+              .bar { width: 100%; min-width: 110px; height: 9px; border-radius: 9px; background: var(--line); overflow: hidden; }
+              .bar div { height: 100%; background: var(--accent); }
               summary { font-weight: bold; padding: 8px 0; }
               small { color: #94a3b8; }
+              label { display: block; margin: 14px 0 6px; color: #94a3b8; }
+              select, input[type=password] { width: 100%; }
+              input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
+              input[type=checkbox] { width: 20px; height: 20px; vertical-align: middle; accent-color: var(--accent); }
+              #status { position: fixed; left: 16px; right: 16px; bottom: 92px; margin: 0; padding: 12px 16px; border-radius: 16px;
+                background: #1e293bf2; border: 1px solid var(--line); text-align: center; z-index: 2; }
+              #status:empty { display: none; }
+              nav { position: fixed; left: 12px; right: 12px; bottom: 12px; display: flex; gap: 6px; padding: 8px; border-radius: 30px;
+                background: #141b30e6; border: 1px solid var(--line); backdrop-filter: blur(20px); z-index: 3; }
+              nav button { flex: 1; background: transparent; border: 0; padding: 12px 4px; color: #94a3b8; }
+              nav button.active { background: var(--accent); color: #06121f; }
             </style>
           </head>
           <body>
-            <h2>Pokédex Kamera</h2>
-            <video id="video" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
-            <div>
-              <button id="start" type="button">Zapnout kameru</button>
-              <button id="shot" type="button" disabled>📸 Vyfotit</button>
-            </div>
-            <button id="live" type="button" hidden>🔍 Skenovat dalšího</button>
-            <details id="settings">
-              <summary>⚙️ Klíč pro rozpoznávání (Gemini)</summary>
-              <input id="key" type="password" placeholder="vlož API klíč" autocomplete="off">
-              <button id="saveKey" type="button">Uložit klíč</button>
-            </details>
-            <img id="photo" alt="Vyfocený snímek" hidden>
+            <header><h2>Pokédex</h2><span>Namiř kameru na Pokémona</span></header>
 
-            <form id="form">
-              <input id="name" placeholder="jméno nebo číslo" autocomplete="off" autocapitalize="none">
-              <button type="submit">Hledat</button>
-            </form>
+            <main id="tab-scan">
+              <div class="view" id="view">
+                <video id="video" autoplay playsinline muted poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></video>
+              </div>
+              <div class="row">
+                <button id="start" type="button">Zapnout kameru</button>
+                <button id="shot" class="main" type="button" disabled>📸 Vyfotit</button>
+              </div>
+              <button id="live" type="button" hidden>🔍 Skenovat dalšího</button>
+              <img id="photo" alt="Vyfocený snímek" hidden>
+              <form id="form" class="row">
+                <input id="name" placeholder="jméno nebo číslo" autocomplete="off" autocapitalize="none">
+                <button class="fit" type="submit">Hledat</button>
+              </form>
+            </main>
 
-            <div>
-              <button id="say" type="button" hidden>🔊 Přečíst popis</button>
-              <button id="stop" type="button" hidden>⏹ Ticho</button>
-            </div>
+            <main id="tab-detail" hidden>
+              <div class="row">
+                <button id="say" class="main" type="button" hidden>🔊 Přečíst</button>
+                <button id="stop" type="button" hidden>⏹ Ticho</button>
+              </div>
+              <p id="empty" class="panel">Zatím tu nic není. Naskenuj nebo vyhledej Pokémona.</p>
+              <div id="result"></div>
+            </main>
+
+            <main id="tab-set" hidden>
+              <div class="panel">
+                <h4>Hlas</h4>
+                <label for="voice">Kdo bude číst</label>
+                <select id="voice"></select>
+                <label for="rate">Rychlost</label>
+                <input id="rate" type="range" min="0.7" max="1.4" step="0.1">
+                <label for="pitch">Výška hlasu (jen hlasy telefonu)</label>
+                <input id="pitch" type="range" min="0.6" max="1.6" step="0.1">
+                <label><input id="auto" type="checkbox"> Číst automaticky</label>
+                <div class="row"><button id="try" type="button">▶ Vyzkoušet hlas</button></div>
+              </div>
+              <div class="panel">
+                <h4>Rozpoznávání (Gemini)</h4>
+                <input id="key" type="password" placeholder="vlož API klíč" autocomplete="off">
+                <div class="row"><button id="saveKey" type="button">Uložit klíč</button></div>
+              </div>
+            </main>
+
             <p id="status"></p>
-            <div id="result"></div>
+            <nav>
+              <button type="button" data-tab="scan" class="active">📷 Skener</button>
+              <button type="button" data-tab="detail">📖 Detail</button>
+              <button type="button" data-tab="set">⚙️ Nastavení</button>
+            </nav>
 
             <script>
               const API = 'https://pokeapi.co/api/v2/';
@@ -542,6 +623,7 @@ jobs:
               const STATS = { hp: 'HP', attack: 'Útok', defense: 'Obrana', 'special-attack': 'Spec. útok',
                 'special-defense': 'Spec. obrana', speed: 'Rychlost' };
               let stream = null;
+              let freshStream = false;
               let starting = false;
               let searchId = 0;
               let facts = {};
@@ -560,6 +642,7 @@ jobs:
                     video: { facingMode: { ideal: 'environment' } },
                     audio: false
                   });
+                  freshStream = true;
                   $('video').srcObject = stream;
                   status('');
                 } catch (e) {
@@ -733,8 +816,8 @@ jobs:
               $('saveKey').addEventListener('click', () => {
                 apiKey = $('key').value.trim();
                 try { localStorage.setItem('geminiKey', apiKey); } catch (e) { /* jen do zavření aplikace */ }
-                $('settings').open = false;
                 status('Klíč uložen');
+                showTab('scan');
                 startScan();
               });
               $('live').addEventListener('click', startScan);
@@ -768,9 +851,13 @@ jobs:
 
               $('start').addEventListener('click', startCamera);
               $('shot').addEventListener('click', takePhoto);
+              $('video').addEventListener('emptied', () => { $('view').classList.remove('on'); });
               $('video').addEventListener('playing', () => {
+                $('view').classList.add('on');
                 $('shot').disabled = false;
-                startScan();
+                // Po návratu ze záložky se skenování samo znovu nespouští
+                if (freshStream) startScan();
+                freshStream = false;
               });
               document.addEventListener('visibilitychange', () => {
                 if (document.hidden) stopCamera();
@@ -781,9 +868,35 @@ jobs:
               let speechId = 0;
               let spoken = { text: '', url: '' };
 
+              const PHONE = 'phone:';
+              const NATURAL = { Sulafat: 'žena, vřelý', Kore: 'žena, rázný', Aoede: 'žena, lehký',
+                Puck: 'muž, veselý', Charon: 'muž, věcný', Fenrir: 'muž, nadšený' };
+              const prefs = { voice: 'Sulafat', rate: 1, pitch: 1, auto: true };
+              try { Object.assign(prefs, JSON.parse(localStorage.getItem('prefs') || '{}')); } catch (e) { /* výchozí */ }
+
+              function savePrefs() {
+                try { localStorage.setItem('prefs', JSON.stringify(prefs)); } catch (e) { /* jen do zavření */ }
+              }
+
+              function fillVoices() {
+                const list = $('voice');
+                list.textContent = '';
+                Object.entries(NATURAL).forEach(([id, label]) => {
+                  el('option', 'Přirozený – ' + id + ' (' + label + ')', list).value = id;
+                });
+                el('option', 'Telefon – výchozí český hlas', list).value = PHONE;
+                let phone = [];
+                try { phone = JSON.parse(window.Android.getVoices()); } catch (e) { /* mimo aplikaci */ }
+                phone.forEach((name, i) => { el('option', 'Telefon – hlas ' + (i + 1), list).value = PHONE + name; });
+                list.value = prefs.voice;
+                // Hlas telefonu se mohl načíst později, volbu nepřepisujeme
+                if (list.selectedIndex < 0) list.value = PHONE;
+              }
+
               function phoneSpeak(text, note) {
                 if (!window.Android) return;
-                const problem = window.Android.speak(text);
+                const name = prefs.voice.startsWith(PHONE) ? prefs.voice.slice(PHONE.length) : '';
+                const problem = window.Android.speak(text, name, Number(prefs.rate), Number(prefs.pitch));
                 status(problem || note);
               }
 
@@ -794,7 +907,7 @@ jobs:
                   body: JSON.stringify({
                     contents: [{ role: 'user', parts: [{ text,
                       speech_metadata: { style: 'warm, lively Czech storyteller, natural conversational pace' } }] }],
-                    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: 'Sulafat' } } }
+                    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: prefs.voice } } }
                   })
                 });
                 if (!res.ok) throw new Error(res.status === 429 ? 'vyčerpaný limit' : 'chyba ' + res.status);
@@ -804,21 +917,23 @@ jobs:
                 return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
               }
 
-              async function speak() {
-                if (!narration) return;
+              async function speak(sample) {
+                const text = typeof sample === 'string' ? sample : narration;
+                if (!text) return;
                 stopSpeaking();
-                const text = narration;
                 const id = speechId;
-                if (!apiKey) return phoneSpeak(text, '');
+                if (!apiKey || prefs.voice.startsWith(PHONE)) return phoneSpeak(text, '');
                 try {
-                  if (spoken.text !== text) {
+                  const cacheId = prefs.voice + '|' + text;
+                  if (spoken.text !== cacheId) {
                     status('Připravuju hlas…');
                     const url = await naturalVoice(text);
                     if (id !== speechId) return URL.revokeObjectURL(url);
                     if (spoken.url) URL.revokeObjectURL(spoken.url);
-                    spoken = { text, url };
+                    spoken = { text: cacheId, url };
                   }
                   player = new Audio(spoken.url);
+                  player.playbackRate = Number(prefs.rate);
                   await player.play();
                   status('');
                 } catch (e) {
@@ -874,8 +989,30 @@ jobs:
                 $('result').prepend(box);
                 $('say').hidden = false;
                 $('stop').hidden = false;
-                speak();
+                if (prefs.auto) speak();
               }
+
+              function showTab(tab) {
+                ['scan', 'detail', 'set'].forEach((t) => { $('tab-' + t).hidden = t !== tab; });
+                document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+                if (tab !== 'scan') stopScan();
+                if (tab === 'set') fillVoices();
+                window.scrollTo(0, 0);
+              }
+              document.querySelectorAll('nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+              ['voice', 'rate', 'pitch'].forEach((id) => {
+                $(id).value = prefs[id];
+                $(id).addEventListener('change', () => { prefs[id] = $(id).value; savePrefs(); });
+              });
+              $('auto').checked = prefs.auto;
+              $('auto').addEventListener('change', () => { prefs.auto = $('auto').checked; savePrefs(); });
+              $('try').addEventListener('click', () => speak('Ahoj, jsem tvůj Pokédex. Takhle budu číst popisy.'));
+
+              const COLORS = { normal: '#cbd5e1', fire: '#fb923c', water: '#60a5fa', electric: '#facc15', grass: '#4ade80',
+                ice: '#67e8f9', fighting: '#f87171', poison: '#c084fc', ground: '#d6a96b', flying: '#a5b4fc',
+                psychic: '#f472b6', bug: '#a3e635', rock: '#d6c08a', ghost: '#a78bfa', dragon: '#818cf8',
+                dark: '#a8a29e', steel: '#94a3b8', fairy: '#f9a8d4' };
 
               async function get(url) {
                 const res = await fetch(url);
@@ -943,12 +1080,16 @@ jobs:
               }
 
               function basics(p) {
+                document.documentElement.style.setProperty('--accent', COLORS[p.types[0].type.name] || '#2dd4bf');
+                $('empty').hidden = true;
+                showTab('detail');
                 const box = section('#' + p.id + ' ' + nice(p.name));
                 const imgs = el('div', null, box);
                 imgs.className = 'imgs';
                 const art = (p.sprites.other && p.sprites.other['official-artwork']) || {};
                 [art.front_default || p.sprites.front_default, art.front_shiny || p.sprites.front_shiny]
                   .filter(Boolean).forEach((src) => { el('img', null, imgs).src = src; });
+                box.classList.add('hero');
                 table(box, [
                   ['Typ', p.types.map((t) => type(t.type.name)).join(', ')],
                   ['Výška', (p.height / 10) + ' m'],
@@ -960,6 +1101,8 @@ jobs:
                   button.type = 'button';
                   button.onclick = () => new Audio(p.cries.latest).play().catch(() => status('Zvuk nelze přehrát'));
                 }
+
+                box.querySelector('table').classList.add('tiles');
 
                 const stats = section('Základní statistiky');
                 const t = el('table', null, stats);
