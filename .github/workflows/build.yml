@@ -31,7 +31,7 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0" "platform-tools"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: Create project files
         run: |
@@ -59,7 +59,8 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '9.0.1' apply false
+              id 'com.android.application' version '8.10.1' apply false
+              id 'org.jetbrains.kotlin.android' version '2.3.20' apply false
               id 'org.jetbrains.kotlin.plugin.compose' version '2.3.20' apply false
           }
           EOF
@@ -72,12 +73,13 @@ jobs:
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
               id 'org.jetbrains.kotlin.plugin.compose'
           }
 
           android {
               namespace 'com.pokedex.app'
-              compileSdk 37
+              compileSdk 36
 
               defaultConfig {
                   applicationId 'com.pokedex.app'
@@ -107,7 +109,7 @@ jobs:
               implementation 'androidx.compose.ui:ui'
               implementation 'androidx.compose.foundation:foundation'
               implementation 'androidx.compose.material3:material3'
-              implementation 'io.github.sceneview:arsceneview:4.88.0'
+              implementation 'io.github.sceneview:arsceneview:4.34.0'
               // Čtení textu z obrázků přímo v telefonu
               implementation 'com.google.mlkit:text-recognition:16.0.0'
           }
@@ -230,9 +232,12 @@ jobs:
           import androidx.core.content.ContextCompat
           import com.google.ar.core.Anchor
           import com.google.ar.core.Config
+          import com.google.ar.core.Frame
           import io.github.sceneview.SurfaceType
           import io.github.sceneview.ar.ARSceneView
-          import io.github.sceneview.ar.arcore.createAnchorOrNull
+          import io.github.sceneview.ar.placementHit
+          import io.github.sceneview.rememberOnGestureListener
+          import io.github.sceneview.rememberModelInstance
 
           class ArActivity : ComponentActivity() {
               companion object {
@@ -272,6 +277,7 @@ jobs:
                   setContent {
                       MaterialTheme {
                           var anchor by remember { mutableStateOf<Anchor?>(null) }
+                          var frame by remember { mutableStateOf<Frame?>(null) }
                           var hint by remember { mutableStateOf("Pomalu pohybuj telefonem, aby se našla podlaha.") }
 
                           Box(Modifier.fillMaxSize()) {
@@ -280,22 +286,37 @@ jobs:
                                   surfaceType = SurfaceType.TextureSurface,
                                   planeFindingMode = Config.PlaneFindingMode.HORIZONTAL,
                                   planeRenderer = true,
+                                  onSessionUpdated = { _, updatedFrame -> frame = updatedFrame },
+                                  onSessionPaused = { frame = null },
                                   onSessionFailure = {
+                                      frame = null
+                                      anchor = null
                                       hint = "AR se nepodařilo spustit. Zkontroluj Služby Google Play pro AR."
                                   },
-                                  onTap = { hit ->
-                                      val newAnchor = hit.createAnchorOrNull()
-                                      if (newAnchor != null) {
-                                          anchor = newAnchor
-                                          hint = "$title je umístěn. Můžeš kolem něj chodit."
-                                      } else {
-                                          hint = "Podlaha ještě není rozpoznaná. Pomalu pohybuj telefonem a klepni znovu."
+                                  onGestureListener = rememberOnGestureListener(
+                                      onSingleTapConfirmed = { event, tappedNode ->
+                                          if (tappedNode == null) {
+                                              frame?.let { latestFrame ->
+                                                  val hit = placementHit(
+                                                      latestFrame, event.x, event.y, instantPlacement = false
+                                                  )
+                                                  val newAnchor = hit?.createAnchorOrNull()
+                                                  if (newAnchor != null) {
+                                                      anchor = newAnchor
+                                                      hint = "$title je umístěn. Můžeš kolem něj chodit."
+                                                  } else {
+                                                      hint = "Podlaha ještě není rozpoznaná. Pomalu pohybuj telefonem a klepni znovu."
+                                                  }
+                                              }
+                                          }
                                       }
-                                  }
+                                  )
                               ) {
                                   anchor?.let { placedAnchor ->
                                       AnchorNode(anchor = placedAnchor) {
-                                          ModelNode(modelUrl, scaleToUnits = 0.7f, isEditable = true)
+                                          rememberModelInstance(modelLoader, modelUrl)?.let { instance ->
+                                              ModelNode(modelInstance = instance, scaleToUnits = 0.7f, isEditable = true)
+                                          }
                                       }
                                   }
                               }
@@ -1584,11 +1605,11 @@ jobs:
           </html>
           EOF
 
-      - name: Download Gradle 9.1.0
+      - name: Download Gradle 8.11.1
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.1.0-bin.zip
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.11.1-bin.zip
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-9.1.0/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/gradle-8.11.1/bin" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
