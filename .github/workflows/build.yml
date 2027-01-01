@@ -389,25 +389,29 @@ jobs:
 
                   @JavascriptInterface
                   public String openAR(String modelUrl, String title) {
-                      try {
-                          Uri sceneViewer = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file="
-                                  + Uri.encode(modelUrl) + "&mode=ar_preferred&title=" + Uri.encode(title));
-                          Intent intent = new Intent(Intent.ACTION_VIEW, sceneViewer);
-                          intent.setPackage("com.google.android.googlequicksearchbox");
-                          startActivity(intent);
-                          return "";
-                      } catch (Exception firstError) {
-                          try {
-                              Intent fallback = new Intent(Intent.ACTION_VIEW,
-                                      Uri.parse("https://arvr.google.com/scene-viewer/1.0?file="
-                                              + Uri.encode(modelUrl) + "&mode=ar_preferred&title="
-                                              + Uri.encode(title)));
-                              startActivity(fallback);
-                              return "";
-                          } catch (Exception secondError) {
-                              return "Google Scene Viewer se nepodařilo spustit. Zkontroluj, zda máš aktualizované Google a Služby Google Play pro AR.";
-                          }
+                      if (modelUrl == null || !modelUrl.startsWith("https://")) {
+                          return "Adresa 3D modelu není platná.";
                       }
+                      // JavaScript bridge běží mimo hlavní vlákno. Android Intent
+                      // proto spouštíme na UI vlákně a přímo přes ARCore Scene Viewer.
+                      runOnUiThread(() -> {
+                          try {
+                              Uri sceneViewer = Uri.parse("https://arvr.google.com/scene-viewer/1.0")
+                                      .buildUpon()
+                                      .appendQueryParameter("file", modelUrl)
+                                      .appendQueryParameter("mode", "ar_only")
+                                      .appendQueryParameter("title", title == null ? "Pokémon" : title)
+                                      .build();
+                              Intent intent = new Intent(Intent.ACTION_VIEW, sceneViewer);
+                              intent.setPackage("com.google.ar.core");
+                              startActivity(intent);
+                          } catch (Exception error) {
+                              android.widget.Toast.makeText(MainActivity.this,
+                                      "Nepodařilo se spustit AR. Zkontroluj aktualizaci Služeb Google Play pro AR.",
+                                      android.widget.Toast.LENGTH_LONG).show();
+                          }
+                      });
+                      return "Spouštím Pokémona v rozšířené realitě…";
                   }
 
                   @JavascriptInterface
@@ -923,7 +927,8 @@ jobs:
                 if (document.hidden) stopCamera();
               });
 
-              const TTS_MODEL = 'gemini-3.8-flash-tts';
+              // Lite je určený pro časté čtení a má nižší náklady.
+              const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
               let player = null;
               let speechId = 0;
               let spoken = { text: '', url: '' };
@@ -1024,15 +1029,22 @@ jobs:
               }
 
               async function naturalVoice(text) {
-                const prompt = 'Mluv česky jako vřelý, sebejistý a výrazný vypravěč Pokédexu. Používej přirozenou českou výslovnost, plynulé tempo, přátelský úžas a jemný důraz na jména Pokémonů a jejich schopnosti. Zněj přirozeně, ne roboticky.\n\n' + text;
                 const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({
-                    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                    contents: [{
+                      role: 'user',
+                      parts: [{
+                        text: text,
+                        speechMetadata: {
+                          style: 'Přirozená čeština, vřelý a sebejistý vypravěč Pokédexu, plynulé tempo, přátelský úžas a jemný důraz na jména Pokémonů. Neznít roboticky.'
+                        }
+                      }]
+                    }],
                     generationConfig: {
                       responseModalities: ['AUDIO'],
-                      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: prefs.voice } } }
+                      speechConfig: { voiceConfig: { voice: prefs.voice } }
                     }
                   })
                 });
