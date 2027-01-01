@@ -577,7 +577,7 @@ jobs:
             </style>
           </head>
           <body>
-            <header><h2>Pokédex</h2><span>Namiř kameru na Pokémona</span></header>
+            <header><h2>Pokédex</h2><span>Vyfoť jednoho Pokémona pro přesnější rozpoznání</span></header>
 
             <main id="tab-scan">
               <div class="view" id="view">
@@ -585,7 +585,7 @@ jobs:
               </div>
               <div class="row">
                 <button id="start" type="button">Zapnout kameru</button>
-                <button id="shot" class="main" type="button" disabled>📸 Vyfotit</button>
+                <button id="shot" class="main" type="button" disabled>📸 Vyfotit a rozpoznat</button>
               </div>
               <button id="live" type="button" hidden>🔍 Skenovat dalšího</button>
               <img id="photo" alt="Vyfocený snímek" hidden>
@@ -712,7 +712,7 @@ jobs:
               };
 
               const MODEL = 'gemini-3.5-flash-lite';
-              const MAX_TRIES = 12;
+              const MAX_TRIES = 1;
               let scanTimer = null;
               let scanning = false;
               let tries = 0;
@@ -788,7 +788,7 @@ jobs:
                   required: ['pokemon', 'visible', 'confidence']
                 }, VISION_MODEL);
                 const raw = String(answer.pokemon || '').toLowerCase().trim();
-                if (!raw || answer.visible !== true || Number(answer.confidence) < 0.58) return null;
+                if (!raw || answer.visible !== true || Number(answer.confidence) < 0.72) return null;
                 await loadNames();
                 const cleaned = raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
                   .replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
@@ -811,15 +811,12 @@ jobs:
                 $('live').hidden = !stream || !apiKey;
               }
 
+              // Rozpoznávání se spouští až po pořízení jedné ostré fotografie.
+              // Tím se zabrání opakovaným Gemini požadavkům a náhodným změnám kandidáta.
               function startScan() {
                 stopScan();
-                if (!stream || !apiKey) return;
-                scanning = true;
-                tries = 0;
-                recentCandidates = [];
                 $('live').hidden = true;
-                status('Hledám Pokémona v obraze…');
-                scanTimer = setTimeout(scan, 1000);
+                if (stream) status('Namiř kameru na jednoho Pokémona a klepni na Vyfotit.');
               }
 
               async function scan() {
@@ -873,7 +870,9 @@ jobs:
                 showTab('scan');
                 startScan();
               });
-              $('live').addEventListener('click', startScan);
+              $('live').addEventListener('click', () => {
+                if (stream) status('Vyfoť Pokémona tlačítkem 📸 Vyfotit.');
+              });
 
               function takePhoto() {
                 const video = $('video');
@@ -891,13 +890,17 @@ jobs:
                 }
                 stopScan();
                 if (apiKey) {
-                  status('Poznávám Pokémona…');
-                  identify(frame()).then((name) => {
-                    if (name) found(name);
-                    else status('Pokémona jsem nepoznal, zkus to blíž a s lepším světlem.');
+                  status('Vyhodnocuji jednu fotografii…');
+                  identify(data.split(',')[1]).then((name) => {
+                    if (name) {
+                      status('Rozpoznáno: ' + nice(name) + '. Načítám Pokédex…');
+                      found(name);
+                    } else {
+                      status('Nejsem si jistý. Zkus fotku blíž, bez odlesků a jen s jedním Pokémonem. Nebo napiš jméno ručně.');
+                    }
                   }).catch((e) => status(e.message));
                 } else if (window.Android) {
-                  status('Bez klíče umím jen přečíst jméno z karty…');
+                  status('Čtu text na kartě přímo v telefonu…');
                   window.Android.recognize(data.split(',')[1]);
                 }
               }
