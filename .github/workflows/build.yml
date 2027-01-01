@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 9
-                  versionName '2.1'
+                  versionCode 10
+                  versionName '2.2'
               }
 
               compileOptions {
@@ -503,6 +503,7 @@ jobs:
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
+            <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
             <style>
               :root { --accent: #2dd4bf; --glass: #ffffff10; --line: #ffffff1c; }
               * { box-sizing: border-box; }
@@ -557,6 +558,9 @@ jobs:
                 animation: shadow 3s ease-in-out infinite alternate; }
               @keyframes float { from { translate: 0 6px; } to { translate: 0 -10px; } }
               @keyframes shadow { from { transform: scale(1); } to { transform: scale(.75); } }
+              .model-viewer-wrap { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 20px; background: #02061755; }
+              .model-viewer-wrap model-viewer { display: block; max-width: 100%; }
+              .model-status { color: #cbd5e1; font-size: 13px; text-align: center; min-height: 20px; }
               label { display: block; margin: 14px 0 6px; color: #94a3b8; }
               select, input[type=password] { width: 100%; }
               input[type=range] { width: 100%; padding: 0; accent-color: var(--accent); }
@@ -1084,7 +1088,13 @@ jobs:
                   return await get(API + 'pokemon/' + query);
                 } catch (e) {
                   if (e.status !== 404) throw e;
-                  // Např. "deoxys" existuje jen jako druh s              // Interaktivní obrázek s jemným 3D efektem
+                  // Např. "deoxys" existuje jen jako druh s více formami
+                  const species = await get(API + 'pokemon-species/' + query);
+                  return get(species.varieties.find((v) => v.is_default).pokemon.url);
+                }
+              }
+
+              // Původní obrázek zůstává vždy viditelný; skutečný 3D model se načte až po klepnutí.
               function stage(box, p) {
                 const other = p.sprites.other || {};
                 const home = other.home || {};
@@ -1092,6 +1102,7 @@ jobs:
                 const normal = home.front_default || art.front_default || p.sprites.front_default;
                 const shiny = home.front_shiny || art.front_shiny || p.sprites.front_shiny;
                 if (!normal) return;
+
                 const area = el('div', null, box);
                 area.className = 'stage';
                 const tilt = el('div', null, area);
@@ -1100,6 +1111,7 @@ jobs:
                 img.src = normal;
                 img.alt = p.name;
                 el('div', null, area).className = 'floor';
+
                 const move = (event) => {
                   const r = area.getBoundingClientRect();
                   const x = Math.max(-.5, Math.min(.5, (event.clientX - r.left) / r.width - .5));
@@ -1107,21 +1119,95 @@ jobs:
                   tilt.style.setProperty('--ry', (x * 50) + 'deg');
                   tilt.style.setProperty('--rx', (-y * 35) + 'deg');
                 };
-                const reset = () => { tilt.style.setProperty('--ry', '0deg'); tilt.style.setProperty('--rx', '0deg'); };
+                const reset = () => {
+                  tilt.style.setProperty('--ry', '0deg');
+                  tilt.style.setProperty('--rx', '0deg');
+                };
                 area.addEventListener('pointerdown', move);
                 area.addEventListener('pointermove', move);
                 ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => area.addEventListener(n, reset));
+
                 if (shiny) {
-                  const button = el('button', '✨ Shiny', box);
-                  button.type = 'button';
-                  button.onclick = () => { img.src = img.src === normal ? shiny : normal; };
-                }
-              }
-   note.textContent = 'Zobrazen 2D obrázek';
-                      button.textContent = selected === 'shiny' ? '🌟 Normální' : '✨ Shiny';
-                    }
+                  const shiny2d = el('button', '✨ Shiny obrázek', box);
+                  shiny2d.type = 'button';
+                  let isShiny2d = false;
+                  shiny2d.onclick = () => {
+                    isShiny2d = !isShiny2d;
+                    img.src = isShiny2d ? shiny : normal;
+                    shiny2d.textContent = isShiny2d ? '🌟 Normální obrázek' : '✨ Shiny obrázek';
                   };
                 }
+
+                const open3d = el('button', '🧊 Zobrazit skutečný 3D model', box);
+                open3d.type = 'button';
+                open3d.className = 'main';
+                open3d.style.marginTop = '10px';
+                const viewerBox = el('div', null, box);
+                viewerBox.className = 'model-viewer-wrap';
+                viewerBox.hidden = true;
+                const note = el('p', '3D model se načte až po otevření.', viewerBox);
+                note.className = 'model-status';
+                const viewer = document.createElement('model-viewer');
+                viewer.setAttribute('alt', nice(p.name) + ' – 3D model');
+                viewer.setAttribute('camera-controls', '');
+                viewer.setAttribute('auto-rotate', '');
+                viewer.setAttribute('rotation-per-second', '24deg');
+                viewer.setAttribute('shadow-intensity', '1');
+                viewer.setAttribute('exposure', '1');
+                viewer.setAttribute('interaction-prompt', 'none');
+                viewer.setAttribute('loading', 'eager');
+                viewer.style.width = '100%';
+                viewer.style.height = '320px';
+                viewer.style.background = 'transparent';
+                viewer.hidden = true;
+                viewerBox.appendChild(viewer);
+
+                const shiny3d = el('button', '✨ Zobrazit Shiny 3D', viewerBox);
+                shiny3d.type = 'button';
+                shiny3d.hidden = true;
+                let isShiny3d = false;
+                let started = false;
+                const modelBase = 'https://cdn.jsdelivr.net/gh/Pokemon-3D-api/assets@main/models/opt/';
+                const modelUrl = (form) => modelBase + form + '/' + p.id + '.glb';
+
+                viewer.addEventListener('load', () => {
+                  note.textContent = 'Hotovo – otáčej Pokémonem prstem.';
+                  viewer.hidden = false;
+                  if (shiny) shiny3d.hidden = false;
+                });
+                viewer.addEventListener('error', () => {
+                  viewer.hidden = true;
+                  note.textContent = '3D model tohoto Pokémona není dostupný. Původní obrázek a skener dál fungují.';
+                });
+
+                const load3d = (form) => {
+                  note.textContent = 'Načítám 3D model…';
+                  viewer.hidden = false;
+                  viewer.src = modelUrl(form);
+                };
+                shiny3d.onclick = () => {
+                  isShiny3d = !isShiny3d;
+                  shiny3d.textContent = isShiny3d ? '🌟 Zobrazit normální 3D' : '✨ Zobrazit Shiny 3D';
+                  load3d(isShiny3d ? 'shiny' : 'regular');
+                };
+                open3d.onclick = async () => {
+                  viewerBox.hidden = false;
+                  open3d.disabled = true;
+                  if (!started) {
+                    started = true;
+                    note.textContent = 'Připravuji 3D prohlížeč…';
+                    try {
+                      if (!customElements.get('model-viewer')) {
+                        await customElements.whenDefined('model-viewer');
+                      }
+                      if (!customElements.get('model-viewer')) throw new Error('3D prohlížeč se nenačetl');
+                      load3d('regular');
+                    } catch (e) {
+                      note.textContent = '3D prohlížeč se nepodařilo načíst. Zkus připojení k internetu; původní obrázek zůstává.';
+                      open3d.disabled = false;
+                    }
+                  }
+                };
               }
 
               function basics(p) {
