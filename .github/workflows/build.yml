@@ -21,17 +21,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Set up Java 21
+      - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '17'
 
       - name: Install Android SDK packages
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Create project files
         run: |
@@ -59,9 +59,7 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '8.10.1' apply false
-              id 'org.jetbrains.kotlin.android' version '2.3.20' apply false
-              id 'org.jetbrains.kotlin.plugin.compose' version '2.3.20' apply false
+              id 'com.android.application' version '8.5.2' apply false
           }
           EOF
 
@@ -73,13 +71,11 @@ jobs:
           cat << 'EOF' > app/build.gradle
           plugins {
               id 'com.android.application'
-              id 'org.jetbrains.kotlin.android'
-              id 'org.jetbrains.kotlin.plugin.compose'
           }
 
           android {
               namespace 'com.pokedex.app'
-              compileSdk 36
+              compileSdk 34
 
               defaultConfig {
                   applicationId 'com.pokedex.app'
@@ -94,23 +90,14 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
                   encoding 'UTF-8'
               }
-
-              kotlinOptions {
-                  jvmTarget = '17'
-              }
           }
 
           dependencies {
-              implementation 'androidx.appcompat:appcompat:1.7.1'
-              implementation 'androidx.webkit:webkit:1.14.0'
-              implementation 'androidx.core:core-ktx:1.17.0'
-              implementation 'androidx.activity:activity-compose:1.10.1'
-              implementation platform('androidx.compose:compose-bom:2025.05.00')
-              implementation 'androidx.compose.ui:ui'
-              implementation 'androidx.compose.foundation:foundation'
-              implementation 'androidx.compose.material3:material3'
-              implementation 'io.github.sceneview:arsceneview:4.34.0'
-              // Čtení textu z obrázků přímo v telefonu
+              // Sjednotí verze kotlin-stdlib, -jdk7 a -jdk8 (Duplicate class)
+              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.webkit:webkit:1.8.0'
+              // Čtení textu z fotky přímo v telefonu
               implementation 'com.google.mlkit:text-recognition:16.0.0'
           }
           EOF
@@ -167,7 +154,6 @@ jobs:
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
-              <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
 
               <queries>
                   <intent>
@@ -183,11 +169,6 @@ jobs:
                   android:usesCleartextTraffic="true">
 
                   <activity
-                      android:name=".ArActivity"
-                      android:exported="false"
-                      android:screenOrientation="unspecified" />
-
-                  <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
                       android:exported="true">
@@ -198,160 +179,6 @@ jobs:
                   </activity>
               </application>
           </manifest>
-          EOF
-
-          cat << 'EOF' > app/src/main/java/com/pokedex/app/ArActivity.kt
-          package com.pokedex.app
-
-          import android.Manifest
-          import android.content.pm.PackageManager
-          import android.os.Bundle
-          import android.widget.Toast
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.layout.Arrangement
-          import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.Row
-          import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.foundation.layout.padding
-          import androidx.compose.material3.Button
-          import androidx.compose.material3.MaterialTheme
-          import androidx.compose.material3.Text
-          import androidx.compose.runtime.getValue
-          import androidx.compose.runtime.mutableStateOf
-          import androidx.compose.runtime.remember
-          import androidx.compose.runtime.setValue
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import androidx.core.content.ContextCompat
-          import com.google.ar.core.Anchor
-          import com.google.ar.core.Config
-          import com.google.ar.core.Frame
-          import io.github.sceneview.SurfaceType
-          import io.github.sceneview.ar.ARSceneView
-          import io.github.sceneview.ar.placementHit
-          import io.github.sceneview.ar.arcore.createAnchorOrNull
-          import io.github.sceneview.rememberOnGestureListener
-          import io.github.sceneview.rememberModelInstance
-
-          class ArActivity : ComponentActivity() {
-              companion object {
-                  const val EXTRA_MODEL_URL = "pokemon_model_url"
-                  const val EXTRA_TITLE = "pokemon_title"
-              }
-
-              private val cameraPermission = registerForActivityResult(
-                  ActivityResultContracts.RequestPermission()
-              ) { granted ->
-                  if (granted) showAR() else {
-                      Toast.makeText(this, "Pro AR režim je potřeba povolit kameru.", Toast.LENGTH_LONG).show()
-                      finish()
-                  }
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val modelUrl = intent.getStringExtra(EXTRA_MODEL_URL)
-                  if (modelUrl.isNullOrBlank() || !modelUrl.startsWith("https://")) {
-                      Toast.makeText(this, "3D model Pokémona není dostupný.", Toast.LENGTH_LONG).show()
-                      finish()
-                      return
-                  }
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                      == PackageManager.PERMISSION_GRANTED) {
-                      showAR()
-                  } else {
-                      cameraPermission.launch(Manifest.permission.CAMERA)
-                  }
-              }
-
-              private fun showAR() {
-                  val modelUrl = intent.getStringExtra(EXTRA_MODEL_URL) ?: return finish()
-                  val title = intent.getStringExtra(EXTRA_TITLE) ?: "Pokémon"
-
-                  setContent {
-                      MaterialTheme {
-                          var anchor by remember { mutableStateOf<Anchor?>(null) }
-                          var frame by remember { mutableStateOf<Frame?>(null) }
-                          var hint by remember { mutableStateOf("Pomalu pohybuj telefonem, aby se našla podlaha.") }
-
-                          Box(Modifier.fillMaxSize()) {
-                              ARSceneView(
-                                  modifier = Modifier.fillMaxSize(),
-                                  surfaceType = SurfaceType.TextureSurface,
-                                  planeFindingMode = Config.PlaneFindingMode.HORIZONTAL,
-                                  planeRenderer = true,
-                                  onSessionUpdated = { _, updatedFrame -> frame = updatedFrame },
-                                  onSessionPaused = { frame = null },
-                                  onSessionFailure = {
-                                      frame = null
-                                      anchor = null
-                                      hint = "AR se nepodařilo spustit. Zkontroluj Služby Google Play pro AR."
-                                  },
-                                  onGestureListener = rememberOnGestureListener(
-                                      onSingleTapConfirmed = { event, tappedNode ->
-                                          if (tappedNode == null) {
-                                              frame?.let { latestFrame ->
-                                                  val hit = placementHit(
-                                                      latestFrame, event.x, event.y, instantPlacement = false
-                                                  )
-                                                  val newAnchor = hit?.createAnchorOrNull()
-                                                  if (newAnchor != null) {
-                                                      anchor = newAnchor
-                                                      hint = "$title je umístěn. Můžeš kolem něj chodit."
-                                                  } else {
-                                                      hint = "Podlaha ještě není rozpoznaná. Pomalu pohybuj telefonem a klepni znovu."
-                                                  }
-                                              }
-                                          }
-                                      }
-                                  )
-                              ) {
-                                  anchor?.let { placedAnchor ->
-                                      AnchorNode(anchor = placedAnchor) {
-                                          rememberModelInstance(modelLoader, modelUrl)?.let { instance ->
-                                              ModelNode(modelInstance = instance, scaleToUnits = 0.7f, isEditable = true)
-                                          }
-                                      }
-                                  }
-                              }
-
-                              Column(
-                                  modifier = Modifier.align(Alignment.TopCenter)
-                                      .padding(16.dp)
-                                      .background(Color(0xCC101827), shape = MaterialTheme.shapes.large)
-                                      .padding(14.dp),
-                                  horizontalAlignment = Alignment.CenterHorizontally
-                              ) {
-                                  Text(title, color = Color.White, fontSize = 21.sp)
-                                  Text(hint, color = Color.White, fontSize = 14.sp)
-                              }
-
-                              Row(
-                                  modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                                  horizontalArrangement = Arrangement.spacedBy(12.dp)
-                              ) {
-                                  Button(onClick = {
-                                      anchor = null
-                                      hint = "Pohybuj telefonem, najdi podlahu a klepni na místo."
-                                  }) {
-                                      Text("Znovu umístit")
-                                  }
-                                  Button(onClick = { finish() }) {
-                                      Text("Zavřít")
-                                  }
-                              }
-                          }
-                      }
-                  }
-              }
-          }
           EOF
 
           cat << 'EOF' > app/src/main/java/com/pokedex/app/MainActivity.java
@@ -565,20 +392,26 @@ jobs:
                       if (modelUrl == null || !modelUrl.startsWith("https://")) {
                           return "Adresa 3D modelu není platná.";
                       }
-                      // Otevřeme vlastní AR obrazovku aplikace – bez externího Scene Vieweru.
+                      // JavaScript bridge běží mimo hlavní vlákno. Android Intent
+                      // proto spouštíme na UI vlákně a přímo přes ARCore Scene Viewer.
                       runOnUiThread(() -> {
                           try {
-                              Intent intent = new Intent(MainActivity.this, ArActivity.class);
-                              intent.putExtra(ArActivity.EXTRA_MODEL_URL, modelUrl);
-                              intent.putExtra(ArActivity.EXTRA_TITLE, title == null ? "Pokémon" : title);
+                              Uri sceneViewer = Uri.parse("https://arvr.google.com/scene-viewer/1.0")
+                                      .buildUpon()
+                                      .appendQueryParameter("file", modelUrl)
+                                      .appendQueryParameter("mode", "ar_only")
+                                      .appendQueryParameter("title", title == null ? "Pokémon" : title)
+                                      .build();
+                              Intent intent = new Intent(Intent.ACTION_VIEW, sceneViewer);
+                              intent.setPackage("com.google.ar.core");
                               startActivity(intent);
                           } catch (Exception error) {
                               android.widget.Toast.makeText(MainActivity.this,
-                                      "Nepodařilo se otevřít AR režim.",
+                                      "Nepodařilo se spustit AR. Zkontroluj aktualizaci Služeb Google Play pro AR.",
                                       android.widget.Toast.LENGTH_LONG).show();
                           }
                       });
-                      return "Otevírám vlastní AR režim Pokédexu…";
+                      return "Spouštím Pokémona v rozšířené realitě…";
                   }
 
                   @JavascriptInterface
@@ -1122,7 +955,7 @@ jobs:
                 phone.forEach((name, i) => { el('option', 'Telefon – hlas ' + (i + 1), list).value = PHONE + name; });
                 list.value = prefs.voice;
                 // Hlas telefonu se mohl načíst později, volbu nepřepisujeme
-                if (list.selectedIndex < 0) list.value = PHONE;
+                if (list.selectedIndex < 0) { prefs.voice = 'Sulafat'; list.value = 'Sulafat'; savePrefs(); }
               }
 
               function phoneSpeak(text, note) {
@@ -1132,21 +965,109 @@ jobs:
                 status(problem || note);
               }
 
+              let voiceDbPromise = null;
+              function openVoiceDb() {
+                if (!window.indexedDB) return Promise.resolve(null);
+                if (!voiceDbPromise) voiceDbPromise = new Promise((resolve) => {
+                  const request = indexedDB.open('pokedex-voice-cache', 1);
+                  request.onupgradeneeded = () => {
+                    if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio');
+                  };
+                  request.onsuccess = () => resolve(request.result);
+                  request.onerror = () => resolve(null);
+                });
+                return voiceDbPromise;
+              }
+              async function cachedVoice(key) {
+                try {
+                  const db = await openVoiceDb();
+                  if (!db) return null;
+                  return await new Promise((resolve) => {
+                    const request = db.transaction('audio', 'readonly').objectStore('audio').get(key);
+                    request.onsuccess = () => resolve(request.result || null);
+                    request.onerror = () => resolve(null);
+                  });
+                } catch (e) { return null; }
+              }
+              async function saveVoice(key, blob) {
+                try {
+                  const db = await openVoiceDb();
+                  if (!db) return;
+                  await new Promise((resolve) => {
+                    const tx = db.transaction('audio', 'readwrite');
+                    tx.objectStore('audio').put(blob, key);
+                    tx.oncomplete = resolve;
+                    tx.onerror = resolve;
+                    tx.onabort = resolve;
+                  });
+                } catch (e) { /* cache není podmínkou přehrání */ }
+              }
+
+              function pcmToWav(pcm, sampleRate) {
+                const channels = 1;
+                const bytesPerSample = 2;
+                const buffer = new ArrayBuffer(44 + pcm.length);
+                const view = new DataView(buffer);
+                const write = (offset, value) => {
+                  for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+                };
+                write(0, 'RIFF');
+                view.setUint32(4, 36 + pcm.length, true);
+                write(8, 'WAVE');
+                write(12, 'fmt ');
+                view.setUint32(16, 16, true);
+                view.setUint16(20, 1, true);
+                view.setUint16(22, channels, true);
+                view.setUint32(24, sampleRate, true);
+                view.setUint32(28, sampleRate * channels * bytesPerSample, true);
+                view.setUint16(32, channels * bytesPerSample, true);
+                view.setUint16(34, 16, true);
+                write(36, 'data');
+                view.setUint32(40, pcm.length, true);
+                new Uint8Array(buffer, 44).set(pcm);
+                return new Blob([buffer], { type: 'audio/wav' });
+              }
+
               async function naturalVoice(text) {
                 const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({
-                    contents: [{ role: 'user', parts: [{ text,
-                      speech_metadata: { style: 'warm, lively Czech storyteller, natural conversational pace' } }] }],
-                    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: prefs.voice } } }
+                    contents: [{
+                      role: 'user',
+                      parts: [{
+                        text: text,
+                        speechMetadata: {
+                          style: 'Přirozená čeština, vřelý a sebejistý vypravěč Pokédexu, plynulé tempo, přátelský úžas a jemný důraz na jména Pokémonů. Neznít roboticky.'
+                        }
+                      }]
+                    }],
+                    generationConfig: {
+                      responseModalities: ['AUDIO'],
+                      speechConfig: { voiceConfig: { voice: prefs.voice } }
+                    }
                   })
                 });
-                if (!res.ok) throw new Error(res.status === 429 ? 'vyčerpaný limit' : 'chyba ' + res.status);
+                if (!res.ok) {
+                  let detail = '';
+                  try {
+                    const errorData = await res.json();
+                    detail = errorData.error && errorData.error.message ? ': ' + errorData.error.message : '';
+                  } catch (ignored) {}
+                  throw new Error((res.status === 429 ? 'Gemini vyčerpal limit' : 'chyba HTTP ' + res.status) + detail);
+                }
                 const data = await res.json();
-                const raw = atob(data.candidates[0].content.parts[0].inlineData.data);
-                const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-                return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+                const audioPart = data.candidates && data.candidates[0] &&
+                  data.candidates[0].content && data.candidates[0].content.parts &&
+                  data.candidates[0].content.parts.find((part) => part.inlineData && part.inlineData.data);
+                if (!audioPart) throw new Error('Gemini neposlalo zvuková data');
+                const raw = atob(audioPart.inlineData.data);
+                const bytes = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+                const mime = audioPart.inlineData.mimeType || '';
+                const rateMatch = mime.match(/rate=(\d+)/i);
+                const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+                if (/pcm|l16/i.test(mime)) return pcmToWav(bytes, sampleRate);
+                return new Blob([bytes], { type: mime || 'audio/wav' });
               }
 
               async function speak(sample) {
@@ -1154,13 +1075,19 @@ jobs:
                 if (!text) return;
                 stopSpeaking();
                 const id = speechId;
-                if (!apiKey || prefs.voice.startsWith(PHONE)) return phoneSpeak(text, '');
+                if (prefs.voice.startsWith(PHONE)) return phoneSpeak(text, '');
+                if (!apiKey) return phoneSpeak(text, 'Bez klíče Gemini čtu hlasem telefonu.');
                 try {
-                  const cacheId = prefs.voice + '|' + text;
+                  const cacheId = TTS_MODEL + '|wav-v2|' + prefs.voice + '|' + text;
                   if (spoken.text !== cacheId) {
-                    status('Připravuju hlas…');
-                    const url = await naturalVoice(text);
-                    if (id !== speechId) return URL.revokeObjectURL(url);
+                    status('Připravuju přirozený hlas Gemini…');
+                    let audioBlob = await cachedVoice(cacheId);
+                    if (!audioBlob) {
+                      audioBlob = await naturalVoice(text);
+                      await saveVoice(cacheId, audioBlob);
+                    }
+                    if (id !== speechId) return;
+                    const url = URL.createObjectURL(audioBlob);
                     if (spoken.url) URL.revokeObjectURL(spoken.url);
                     spoken = { text: cacheId, url };
                   }
@@ -1170,7 +1097,7 @@ jobs:
                   status('');
                 } catch (e) {
                   if (id !== speechId) return;
-                  phoneSpeak(text, 'Přirozený hlas teď nejde (' + e.message + '), čtu hlasem telefonu.');
+                  phoneSpeak(text, 'Přirozený hlas teď nejde (' + e.message.split(':')[0] + '), čtu hlasem telefonu.');
                 }
               }
 
@@ -1202,6 +1129,25 @@ jobs:
                 }
               }
 
+              // Posbírá všechny údaje z detailu (bez dlouhého seznamu útoků)
+              function everything() {
+                const out = [];
+                const clean = (t) => t.replace(/♂/g, 'samec').replace(/♀/g, 'samice').replace(/[→✨]/g, ' ').replace(/\s+/g, ' ').trim();
+                const add = (t) => { const c = clean(t); if (c) out.push(/[.!?:]$/.test(c) ? c : c + '.'); };
+                $('result').querySelectorAll('section').forEach((box) => {
+                  if (box.querySelector('details')) return;
+                  box.querySelectorAll('h4, tr, b, p, div').forEach((n) => {
+                    if (n.closest('.model-viewer-wrap, .stage')) return;
+                    if (n.tagName === 'TR') {
+                      add(Array.from(n.cells).slice(0, 2).map((c) => c.textContent).join(': '));
+                    } else if (!n.children.length && (n.tagName !== 'DIV' || !n.className) && !n.closest('table')) {
+                      add(n.textContent);
+                    }
+                  });
+                });
+                return out.join(' ');
+              }
+
               async function narrate(p, id) {
                 const czech = facts.text ? await translate(facts.text) : '';
                 if (id !== searchId) return;
@@ -1214,9 +1160,11 @@ jobs:
                 ];
                 if (facts.weak) parts.push('Slabý proti typům: ' + facts.weak + '.');
                 if (czech) parts.push(czech);
-                narration = parts.join(' ');
+                const intro = parts.join(' ');
+                // Hlas telefonu zvládne nejvýš 4000 znaků najednou
+                narration = (intro + ' ' + everything()).slice(0, 3900);
                 const box = section('Popis česky');
-                el('p', narration, box);
+                el('p', intro, box);
                 if (czech) el('small', 'Popis je přeložený strojově.', box);
                 $('result').prepend(box);
                 $('say').hidden = false;
@@ -1405,9 +1353,10 @@ jobs:
 
                 viewer.addEventListener('load', () => {
                   note.textContent = 'Hotovo – otáčej Pokémonem prstem.';
-                  // AR spouštíme vlastním nativním Android Intentem; WebView může
-                  // canActivateAR hlásit false, i když má telefon ARCore.
-                  arLaunch.hidden = false;
+                  arLaunch.hidden = !viewer.canActivateAR;
+                  if (!viewer.canActivateAR) {
+                    note.textContent += ' AR není na tomto zařízení dostupné.';
+                  }
                   viewer.hidden = false;
                   open3d.disabled = false;
                   if (shiny) shiny3d.hidden = false;
@@ -1606,11 +1555,11 @@ jobs:
           </html>
           EOF
 
-      - name: Download Gradle 8.11.1
+      - name: Download Gradle 8.7
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.7-bin.zip
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/gradle-8.11.1/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
