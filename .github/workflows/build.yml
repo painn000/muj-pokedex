@@ -78,8 +78,8 @@ jobs:
                   applicationId 'com.pokedex.app'
                   minSdk 24
                   targetSdk 34
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 5
+                  versionName '1.4'
               }
 
               compileOptions {
@@ -94,7 +94,55 @@ jobs:
               implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.webkit:webkit:1.8.0'
+              // Čtení textu z fotky přímo v telefonu
+              implementation 'com.google.mlkit:text-recognition:16.0.0'
           }
+          EOF
+
+          mkdir -p app/src/main/res/drawable app/src/main/res/drawable-anydpi-v26 app/src/main/res/values
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0F172A" android:pathData="M0,0h108v108h-108z" />
+              <path android:strokeColor="#2DD4BF" android:strokeWidth="6" android:strokeLineCap="round"
+                  android:strokeLineJoin="round" android:fillColor="#00000000"
+                  android:pathData="M30,44V36Q30,30 36,30H44 M64,30H72Q78,30 78,36V44 M78,64V72Q78,78 72,78H64 M44,78H36Q30,78 30,72V64" />
+              <path android:fillColor="#F8FAFC" android:pathData="M54,39a15,15 0,1 1,-0.1 0z" />
+              <path android:fillColor="#6366F1" android:pathData="M54,45a9,9 0,1 1,-0.1 0z" />
+              <path android:fillColor="#FBBF24" android:pathData="M63,37l2,5 5,2 -5,2 -2,5 -2,-5 -5,-2 5,-2z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_foreground.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:strokeColor="#2DD4BF" android:strokeWidth="6" android:strokeLineCap="round"
+                  android:strokeLineJoin="round" android:fillColor="#00000000"
+                  android:pathData="M30,44V36Q30,30 36,30H44 M64,30H72Q78,30 78,36V44 M78,64V72Q78,78 72,78H64 M44,78H36Q30,78 30,72V64" />
+              <path android:fillColor="#F8FAFC" android:pathData="M54,39a15,15 0,1 1,-0.1 0z" />
+              <path android:fillColor="#6366F1" android:pathData="M54,45a9,9 0,1 1,-0.1 0z" />
+              <path android:fillColor="#FBBF24" android:pathData="M63,37l2,5 5,2 -5,2 -2,5 -2,-5 -5,-2 5,-2z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_background" />
+              <foreground android:drawable="@drawable/ic_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="icon_background">#0F172A</color>
+          </resources>
           EOF
 
           cat << 'EOF' > app/src/main/AndroidManifest.xml
@@ -105,8 +153,15 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>
+
               <application
                   android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
                   android:label="Pokédex Kamera"
                   android:theme="@style/Theme.AppCompat.Light.NoActionBar"
                   android:usesCleartextTraffic="true">
@@ -131,11 +186,16 @@ jobs:
           import android.content.ContentResolver;
           import android.content.ContentValues;
           import android.content.pm.PackageManager;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Rect;
+          import android.graphics.Color;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.MediaStore;
+          import android.speech.tts.TextToSpeech;
           import android.util.Base64;
           import android.webkit.JavascriptInterface;
           import android.webkit.PermissionRequest;
@@ -153,9 +213,20 @@ jobs:
           import androidx.core.content.ContextCompat;
           import androidx.webkit.WebViewAssetLoader;
 
+          import com.google.mlkit.vision.common.InputImage;
+          import com.google.mlkit.vision.text.Text;
+          import com.google.mlkit.vision.text.TextRecognition;
+          import com.google.mlkit.vision.text.TextRecognizer;
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
+          import org.json.JSONArray;
+          import org.json.JSONException;
+          import org.json.JSONObject;
+
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.OutputStream;
+          import java.util.Locale;
 
           public class MainActivity extends AppCompatActivity {
 
@@ -164,6 +235,10 @@ jobs:
 
               private WebView webView;
               private PermissionRequest pendingRequest;
+              private TextToSpeech tts;
+              private volatile boolean ttsReady;
+              private final TextRecognizer recognizer =
+                      TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
 
               private final ActivityResultLauncher<String> cameraPermission =
                       registerForActivityResult(
@@ -184,6 +259,16 @@ jobs:
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  getWindow().setStatusBarColor(Color.parseColor("#0F172A"));
+                  getWindow().setNavigationBarColor(Color.parseColor("#0F172A"));
+
+                  tts = new TextToSpeech(getApplicationContext(), result -> {
+                      if (result == TextToSpeech.SUCCESS && tts != null) {
+                          int language = tts.setLanguage(new Locale("cs", "CZ"));
+                          ttsReady = language != TextToSpeech.LANG_MISSING_DATA
+                                  && language != TextToSpeech.LANG_NOT_SUPPORTED;
+                      }
+                  });
 
                   webView = new WebView(this);
                   setContentView(webView);
@@ -268,6 +353,35 @@ jobs:
 
               private class PhotoBridge {
                   @JavascriptInterface
+                  public void recognize(String base64) {
+                      byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                      Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                      if (bitmap == null) {
+                          sendOcr(new JSONArray());
+                          return;
+                      }
+                      recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                              .addOnSuccessListener(result -> sendOcr(toJson(result)))
+                              .addOnFailureListener(error -> sendOcr(new JSONArray()));
+                  }
+
+                  @JavascriptInterface
+                  public String speak(String text) {
+                      if (tts == null || !ttsReady) {
+                          return "Český hlas není připravený. Zkontroluj převod textu na řeč v nastavení telefonu.";
+                      }
+                      tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pokedex");
+                      return "";
+                  }
+
+                  @JavascriptInterface
+                  public void stopSpeaking() {
+                      if (tts != null) {
+                          tts.stop();
+                      }
+                  }
+
+                  @JavascriptInterface
                   public String savePhoto(String base64) {
                       try {
                           byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
@@ -302,8 +416,46 @@ jobs:
                   }
               }
 
+              private JSONArray toJson(Text result) {
+                  JSONArray lines = new JSONArray();
+                  for (Text.TextBlock block : result.getTextBlocks()) {
+                      for (Text.Line line : block.getLines()) {
+                          Rect box = line.getBoundingBox();
+                          try {
+                              lines.put(new JSONObject()
+                                      .put("text", line.getText())
+                                      .put("height", box == null ? 0 : box.height()));
+                          } catch (JSONException ignored) {
+                              // řádek přeskočíme
+                          }
+                      }
+                  }
+                  return lines;
+              }
+
+              private void sendOcr(JSONArray lines) {
+                  runOnUiThread(() -> {
+                      if (webView != null) {
+                          webView.evaluateJavascript("window.onOcr(" + lines.toString() + ")", null);
+                      }
+                  });
+              }
+
+              @Override
+              protected void onPause() {
+                  if (tts != null) {
+                      tts.stop();
+                  }
+                  super.onPause();
+              }
+
               @Override
               protected void onDestroy() {
+                  recognizer.close();
+                  if (tts != null) {
+                      tts.shutdown();
+                      tts = null;
+                  }
                   if (webView != null) {
                       webView.destroy();
                       webView = null;
@@ -321,21 +473,35 @@ jobs:
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Pokédex Kamera</title>
             <style>
-              body { margin: 0; padding: 12px; font-family: sans-serif; background: #b71c1c; color: #fff; text-align: center; }
-              video, #photo { width: 100%; max-height: 45vh; background: #000; border-radius: 12px; object-fit: cover; }
-              #photo { object-fit: contain; }
-              input, button { font-size: 16px; padding: 12px; border: 0; border-radius: 8px; margin: 5px 2px; }
-              button { background: #ffeb3b; color: #000; font-weight: bold; }
-              button:disabled { opacity: .5; }
-              section { background: #fff; color: #000; border-radius: 12px; padding: 10px; margin-top: 10px; text-align: left; }
-              h3, h4 { margin: 4px 0 8px; text-align: center; }
-              h3 { text-transform: capitalize; }
+              * { box-sizing: border-box; }
+              body { margin: 0 auto; max-width: 600px; padding: 16px; font-family: sans-serif; color: #e2e8f0; text-align: center;
+                background: linear-gradient(160deg, #0f172a, #1e1b4b) fixed; min-height: 100vh; }
+              h2 { margin: 4px 0 14px; font-size: 24px; letter-spacing: .5px; }
+              video, #photo { width: 100%; max-height: 42vh; background: #020617; border-radius: 24px; object-fit: cover;
+                border: 2px solid #334155; box-shadow: 0 10px 30px #0008; }
+              #photo { object-fit: contain; margin-top: 8px; max-height: 24vh; }
+              input, button { font-size: 16px; padding: 13px 18px; border: 0; border-radius: 999px; margin: 6px 3px; }
+              button { background: linear-gradient(135deg, #2dd4bf, #6366f1); color: #fff; font-weight: bold;
+                box-shadow: 0 4px 14px #6366f155; }
+              button:active { transform: scale(.96); }
+              button:disabled { opacity: .4; }
+              #form { display: flex; margin-top: 8px; }
+              input { flex: 1; min-width: 0; background: #1e293b; color: #fff; border: 1px solid #475569; }
+              section { background: #ffffff12; border: 1px solid #ffffff1f; border-radius: 20px; padding: 16px;
+                margin-top: 12px; text-align: left; line-height: 1.5; animation: rise .35s ease; }
+              @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+              h3, h4 { margin: 0 0 10px; text-align: center; }
+              h3 { text-transform: capitalize; font-size: 24px; }
+              h4 { color: #5eead4; }
               .imgs { text-align: center; }
-              .imgs img { width: 46%; }
+              .imgs img { width: 48%; filter: drop-shadow(0 8px 12px #0009); }
               table { width: 100%; border-collapse: collapse; }
-              td { padding: 4px; border-bottom: 1px solid #ddd; vertical-align: top; }
-              meter { width: 100%; }
-              summary { font-weight: bold; padding: 6px 0; }
+              td { padding: 7px 4px; border-bottom: 1px solid #ffffff1a; vertical-align: middle; }
+              td:first-child { color: #94a3b8; }
+              .bar { width: 100%; min-width: 120px; height: 8px; border-radius: 8px; background: #ffffff1a; overflow: hidden; }
+              .bar div { height: 100%; background: linear-gradient(90deg, #2dd4bf, #818cf8); }
+              summary { font-weight: bold; padding: 8px 0; }
+              small { color: #94a3b8; }
             </style>
           </head>
           <body>
@@ -352,6 +518,10 @@ jobs:
               <button type="submit">Hledat</button>
             </form>
 
+            <div>
+              <button id="say" type="button" hidden>🔊 Přečíst popis</button>
+              <button id="stop" type="button" hidden>⏹ Ticho</button>
+            </div>
             <p id="status"></p>
             <div id="result"></div>
 
@@ -367,6 +537,9 @@ jobs:
               let stream = null;
               let starting = false;
               let searchId = 0;
+              let facts = {};
+              let narration = '';
+              let names = null;
 
               const status = (text) => { $('status').textContent = text; };
               const nice = (s) => s ? String(s).replace(/-/g, ' ') : '—';
@@ -397,6 +570,41 @@ jobs:
                 $('shot').disabled = true;
               }
 
+              const simplify = (text) => ' ' + text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+
+              // Vybere jméno z největšího řádku textu (na kartě je to nadpis)
+              function findName(lines) {
+                const sorted = lines.slice().sort((a, b) => b.height - a.height);
+                for (const line of sorted) {
+                  const text = simplify(line.text);
+                  if (text.includes(' evolves from ')) continue;
+                  const found = names.filter((name) => ['', 'ex', 'gx', 'vmax', 'vstar']
+                    .some((suffix) => text.includes(simplify(name).trimEnd() + suffix + ' ')));
+                  if (found.length) return found.sort((a, b) => b.length - a.length)[0];
+                }
+                return null;
+              }
+
+              window.onOcr = async (lines) => {
+                try {
+                  if (!names) {
+                    const data = await get(API + 'pokemon-species?limit=2000');
+                    names = data.results.map((x) => x.name);
+                  }
+                  const name = findName(lines);
+                  if (!name) {
+                    status('Jméno jsem nepřečetl. Vyfoť kartu zblízka, rovně a bez odlesků.');
+                    return;
+                  }
+                  $('name').value = name;
+                  $('form').requestSubmit();
+                  $('status').scrollIntoView({ behavior: 'smooth' });
+                } catch (e) {
+                  status('Vyhledání se nepodařilo: ' + e.message);
+                }
+              };
+
               function takePhoto() {
                 const video = $('video');
                 if (!video.videoWidth) return;
@@ -408,7 +616,10 @@ jobs:
                 $('photo').src = data;
                 $('photo').hidden = false;
                 if (window.Android) {
-                  status(window.Android.savePhoto(data.split(',')[1]));
+                  const base64 = data.split(',')[1];
+                  window.Android.savePhoto(base64);
+                  status('Čtu jméno z karty…');
+                  window.Android.recognize(base64);
                 }
               }
 
@@ -418,6 +629,51 @@ jobs:
               document.addEventListener('visibilitychange', () => {
                 if (document.hidden) stopCamera();
               });
+
+              function speak() {
+                if (!window.Android || !narration) return;
+                const problem = window.Android.speak(narration);
+                if (problem) status(problem);
+              }
+
+              function stopSpeaking() {
+                if (window.Android) window.Android.stopSpeaking();
+              }
+
+              $('say').addEventListener('click', speak);
+              $('stop').addEventListener('click', stopSpeaking);
+
+              async function translate(text) {
+                try {
+                  const data = await get('https://api.mymemory.translated.net/get?langpair=en|cs&q=' +
+                    encodeURIComponent(text));
+                  return Number(data.responseStatus) === 200 ? data.responseData.translatedText : '';
+                } catch (e) {
+                  return '';
+                }
+              }
+
+              async function narrate(p, id) {
+                const czech = facts.text ? await translate(facts.text) : '';
+                if (id !== searchId) return;
+                const number = (n) => n.toLocaleString('cs-CZ');
+                const parts = [
+                  nice(p.name) + ', číslo ' + p.id + '.',
+                  'Typ: ' + p.types.map((t) => type(t.type.name)).join(' a ') + '.',
+                  'Výška v metrech: ' + number(p.height / 10) + '.',
+                  'Hmotnost v kilogramech: ' + number(p.weight / 10) + '.'
+                ];
+                if (facts.weak) parts.push('Slabý proti typům: ' + facts.weak + '.');
+                if (czech) parts.push(czech);
+                narration = parts.join(' ');
+                const box = section('Popis česky');
+                el('p', narration, box);
+                if (czech) el('small', 'Popis je přeložený strojově.', box);
+                $('result').prepend(box);
+                $('say').hidden = false;
+                $('stop').hidden = false;
+                speak();
+              }
 
               async function get(url) {
                 const res = await fetch(url);
@@ -511,9 +767,9 @@ jobs:
                   const tr = el('tr', null, t);
                   el('td', STATS[s.stat.name] || s.stat.name, tr);
                   el('td', s.base_stat, tr);
-                  const meter = el('meter', null, el('td', null, tr));
-                  meter.max = 255;
-                  meter.value = s.base_stat;
+                  const bar = el('div', null, el('td', null, tr));
+                  bar.className = 'bar';
+                  el('div', null, bar).style.width = Math.min(100, s.base_stat / 1.8) + '%';
                 });
                 el('p', 'Celkem: ' + total, stats);
               }
@@ -531,6 +787,7 @@ jobs:
                 });
                 const list = (test) => Object.keys(multi).filter((t) => test(multi[t]))
                   .map((t) => type(t) + ' ×' + multi[t]).join(', ') || '—';
+                facts.weak = Object.keys(multi).filter((t) => multi[t] > 1).map(type).join(', ');
                 table(section('Slabiny a odolnosti'), [
                   ['Slabý proti', list((m) => m > 1)],
                   ['Odolný proti', list((m) => m > 0 && m < 1)],
@@ -554,6 +811,7 @@ jobs:
                 if (id !== searchId) return;
                 const genus = english(s.genera);
                 const texts = s.flavor_text_entries.filter((x) => x.language.name === 'en');
+                facts.text = texts.length ? texts[texts.length - 1].flavor_text.replace(/\s+/g, ' ') : '';
                 const box = section('O Pokémonovi');
                 if (texts.length) el('p', texts[texts.length - 1].flavor_text.replace(/\s+/g, ' '), box);
                 const female = s.gender_rate < 0 ? null : s.gender_rate * 12.5;
@@ -606,6 +864,11 @@ jobs:
                 const id = ++searchId;
                 $('name').blur();
                 $('result').textContent = '';
+                facts = {};
+                narration = '';
+                $('say').hidden = true;
+                $('stop').hidden = true;
+                stopSpeaking();
                 status('Hledám…');
                 try {
                   const p = await loadPokemon(query);
@@ -615,6 +878,7 @@ jobs:
                   const results = await Promise.allSettled([weaknesses(p, id), abilities(p, id), species(p, id)]);
                   if (id !== searchId) return;
                   status(results.some((r) => r.status === 'rejected') ? 'Část údajů se nepodařilo načíst' : '');
+                  await narrate(p, id);
                 } catch (e) {
                   if (id === searchId) status(e.message);
                 }
