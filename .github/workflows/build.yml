@@ -657,7 +657,7 @@ jobs:
                 starting = true;
                 try {
                   stream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: { ideal: 'environment' } },
+                    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
                     audio: false
                   });
                   freshStream = true;
@@ -717,16 +717,20 @@ jobs:
               let scanning = false;
               let tries = 0;
               let scanRound = 0;
+              let recentCandidates = [];
 
               function readKey() {
                 try { return localStorage.getItem('geminiKey') || ''; } catch (e) { return ''; }
               }
               let apiKey = readKey();
 
-              async function gemini(parts, responseSchema) {
+              const VISION_MODEL = 'gemini-3.8-flash';
+
+              async function gemini(parts, responseSchema, model = MODEL) {
                 const generationConfig = { responseMimeType: 'application/json' };
                 if (responseSchema) generationConfig.responseSchema = responseSchema;
-                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
+                if (model === VISION_MODEL) generationConfig.temperature = 0.1;
+                const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({ contents: [{ parts }], generationConfig })
@@ -757,30 +761,34 @@ jobs:
 
               function frame() {
                 const video = $('video');
-                const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
+                if (!video.videoWidth || !video.videoHeight) throw new Error('Kamera ještě nepřipravila obraz. Zkus to za chvilku.');
+                const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
                 const canvas = document.createElement('canvas');
                 canvas.width = Math.round(video.videoWidth * scale);
                 canvas.height = Math.round(video.videoHeight * scale);
                 canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-                return canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+                return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
               }
 
               async function identify(base64) {
                 const answer = await gemini([
-                  { text: 'Identify the main Pokémon visible in this image. It may be a real Pokémon toy, plush, figure, trading card, drawing, game screen or printed picture. ' +
-                    'Look carefully at its body shape, colors, face, ears, tail and distinctive features. ' +
-                    'Return the official base species name in lowercase English, exactly as used by PokeAPI (for example pikachu, charizard, mr-mime, farfetchd). ' +
-                    'Do not return a card title, attack name, regional form, Mega form or description. For a regional or alternate form, return its base species. ' +
-                    'If more than one Pokémon is visible, identify the largest or most central one. ' +
-                    'If the image does not clearly show a Pokémon, return an empty string.' },
+                  { text: 'You are an expert Pokémon visual recognition system. Inspect the IMAGE itself, not just any printed words. Identify the single most prominent Pokémon that is actually visible. Images may show a Pokémon card, toy, plush, figurine, drawing, book, screen or game. ' +
+                    'Use silhouette, proportions, colors, eyes, ears, muzzle, limbs, tail, markings and other visual anatomy. For a card, identify the Pokémon illustrated in the artwork, not the card title, attacks, trainer, energy symbols or background decorations. ' +
+                    'Return only an official PokeAPI base species name in lowercase English. For regional, Mega, Gigantamax, shiny or other alternate forms return the underlying species. Examples: Mr. Mime = mr-mime, Farfetch’d = farfetchd. ' +
+                    'If several Pokémon are present, choose the largest and clearest one near the center. Never guess from a vague shape, a logo, text alone or a tiny background detail. If no Pokémon is clearly identifiable, set visible to false, pokemon to an empty string and confidence to 0. ' +
+                    'Confidence must reflect how clearly the visual features match the species, not how familiar the name is.' },
                   { inline_data: { mime_type: 'image/jpeg', data: base64 } }
                 ], {
                   type: 'OBJECT',
-                  properties: { pokemon: { type: 'STRING' } },
-                  required: ['pokemon']
-                });
+                  properties: {
+                    pokemon: { type: 'STRING', description: 'Official lowercase PokeAPI base species name, or empty string if uncertain.' },
+                    visible: { type: 'BOOLEAN', description: 'True only when a Pokémon is clearly visible.' },
+                    confidence: { type: 'NUMBER', description: 'Visual identification confidence from 0 to 1.' }
+                  },
+                  required: ['pokemon', 'visible', 'confidence']
+                }, VISION_MODEL);
                 const raw = String(answer.pokemon || '').toLowerCase().trim();
-                if (!raw) return null;
+                if (!raw || answer.visible !== true || Number(answer.confidence) < 0.58) return null;
                 await loadNames();
                 const cleaned = raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
                   .replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
@@ -808,6 +816,7 @@ jobs:
                 if (!stream || !apiKey) return;
                 scanning = true;
                 tries = 0;
+                recentCandidates = [];
                 $('live').hidden = true;
                 status('Hledám Pokémona v obraze…');
                 scanTimer = setTimeout(scan, 1000);
@@ -820,8 +829,14 @@ jobs:
                 try {
                   const name = await identify(frame());
                   if (round !== scanRound) return;
-                  if (name) return found(name);
-                  status('Zatím nic nevidím, namiř na Pokémona zblízka…');
+                  recentCandidates.push(name || null);
+                  if (recentCandidates.length > 3) recentCandidates.shift();
+                  if (name && recentCandidates.filter((candidate) => candidate === name).length >= 2) {
+                    return found(name);
+                  }
+                  status(name
+                    ? 'Možná ' + nice(name) + ' – ještě ověřuji, aby Pokédex nespletl Pokémona…'
+                    : 'Zatím si nejsem jistý. Namiř na Pokémona zblízka a zkus omezit pozadí.');
                 } catch (e) {
                   if (round !== scanRound) return;
                   status(e.message);
