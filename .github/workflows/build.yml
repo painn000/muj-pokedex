@@ -955,7 +955,7 @@ jobs:
                 phone.forEach((name, i) => { el('option', 'Telefon – hlas ' + (i + 1), list).value = PHONE + name; });
                 list.value = prefs.voice;
                 // Hlas telefonu se mohl načíst později, volbu nepřepisujeme
-                if (list.selectedIndex < 0) { prefs.voice = 'Sulafat'; list.value = 'Sulafat'; savePrefs(); }
+                if (list.selectedIndex < 0) list.value = PHONE;
               }
 
               function phoneSpeak(text, note) {
@@ -965,109 +965,21 @@ jobs:
                 status(problem || note);
               }
 
-              let voiceDbPromise = null;
-              function openVoiceDb() {
-                if (!window.indexedDB) return Promise.resolve(null);
-                if (!voiceDbPromise) voiceDbPromise = new Promise((resolve) => {
-                  const request = indexedDB.open('pokedex-voice-cache', 1);
-                  request.onupgradeneeded = () => {
-                    if (!request.result.objectStoreNames.contains('audio')) request.result.createObjectStore('audio');
-                  };
-                  request.onsuccess = () => resolve(request.result);
-                  request.onerror = () => resolve(null);
-                });
-                return voiceDbPromise;
-              }
-              async function cachedVoice(key) {
-                try {
-                  const db = await openVoiceDb();
-                  if (!db) return null;
-                  return await new Promise((resolve) => {
-                    const request = db.transaction('audio', 'readonly').objectStore('audio').get(key);
-                    request.onsuccess = () => resolve(request.result || null);
-                    request.onerror = () => resolve(null);
-                  });
-                } catch (e) { return null; }
-              }
-              async function saveVoice(key, blob) {
-                try {
-                  const db = await openVoiceDb();
-                  if (!db) return;
-                  await new Promise((resolve) => {
-                    const tx = db.transaction('audio', 'readwrite');
-                    tx.objectStore('audio').put(blob, key);
-                    tx.oncomplete = resolve;
-                    tx.onerror = resolve;
-                    tx.onabort = resolve;
-                  });
-                } catch (e) { /* cache není podmínkou přehrání */ }
-              }
-
-              function pcmToWav(pcm, sampleRate) {
-                const channels = 1;
-                const bytesPerSample = 2;
-                const buffer = new ArrayBuffer(44 + pcm.length);
-                const view = new DataView(buffer);
-                const write = (offset, value) => {
-                  for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
-                };
-                write(0, 'RIFF');
-                view.setUint32(4, 36 + pcm.length, true);
-                write(8, 'WAVE');
-                write(12, 'fmt ');
-                view.setUint32(16, 16, true);
-                view.setUint16(20, 1, true);
-                view.setUint16(22, channels, true);
-                view.setUint32(24, sampleRate, true);
-                view.setUint32(28, sampleRate * channels * bytesPerSample, true);
-                view.setUint16(32, channels * bytesPerSample, true);
-                view.setUint16(34, 16, true);
-                write(36, 'data');
-                view.setUint32(40, pcm.length, true);
-                new Uint8Array(buffer, 44).set(pcm);
-                return new Blob([buffer], { type: 'audio/wav' });
-              }
-
               async function naturalVoice(text) {
                 const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + TTS_MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                   body: JSON.stringify({
-                    contents: [{
-                      role: 'user',
-                      parts: [{
-                        text: text,
-                        speechMetadata: {
-                          style: 'Přirozená čeština, vřelý a sebejistý vypravěč Pokédexu, plynulé tempo, přátelský úžas a jemný důraz na jména Pokémonů. Neznít roboticky.'
-                        }
-                      }]
-                    }],
-                    generationConfig: {
-                      responseModalities: ['AUDIO'],
-                      speechConfig: { voiceConfig: { voice: prefs.voice } }
-                    }
+                    contents: [{ role: 'user', parts: [{ text,
+                      speech_metadata: { style: 'warm, lively Czech storyteller, natural conversational pace' } }] }],
+                    generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: prefs.voice } } }
                   })
                 });
-                if (!res.ok) {
-                  let detail = '';
-                  try {
-                    const errorData = await res.json();
-                    detail = errorData.error && errorData.error.message ? ': ' + errorData.error.message : '';
-                  } catch (ignored) {}
-                  throw new Error((res.status === 429 ? 'Gemini vyčerpal limit' : 'chyba HTTP ' + res.status) + detail);
-                }
+                if (!res.ok) throw new Error(res.status === 429 ? 'vyčerpaný limit' : 'chyba ' + res.status);
                 const data = await res.json();
-                const audioPart = data.candidates && data.candidates[0] &&
-                  data.candidates[0].content && data.candidates[0].content.parts &&
-                  data.candidates[0].content.parts.find((part) => part.inlineData && part.inlineData.data);
-                if (!audioPart) throw new Error('Gemini neposlalo zvuková data');
-                const raw = atob(audioPart.inlineData.data);
-                const bytes = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
-                const mime = audioPart.inlineData.mimeType || '';
-                const rateMatch = mime.match(/rate=(\d+)/i);
-                const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-                if (/pcm|l16/i.test(mime)) return pcmToWav(bytes, sampleRate);
-                return new Blob([bytes], { type: mime || 'audio/wav' });
+                const raw = atob(data.candidates[0].content.parts[0].inlineData.data);
+                const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+                return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
               }
 
               async function speak(sample) {
@@ -1075,22 +987,13 @@ jobs:
                 if (!text) return;
                 stopSpeaking();
                 const id = speechId;
-                if (prefs.voice.startsWith(PHONE)) return phoneSpeak(text, '');
-                if (!apiKey) {
-                  status('Pro přirozený hlas vlož Gemini API klíč v Nastavení. Hlas telefonu se sám nezapne.');
-                  return;
-                }
+                if (!apiKey || prefs.voice.startsWith(PHONE)) return phoneSpeak(text, '');
                 try {
-                  const cacheId = TTS_MODEL + '|wav-v2|' + prefs.voice + '|' + text;
+                  const cacheId = prefs.voice + '|' + text;
                   if (spoken.text !== cacheId) {
-                    status('Připravuju přirozený hlas Gemini…');
-                    let audioBlob = await cachedVoice(cacheId);
-                    if (!audioBlob) {
-                      audioBlob = await naturalVoice(text);
-                      await saveVoice(cacheId, audioBlob);
-                    }
-                    if (id !== speechId) return;
-                    const url = URL.createObjectURL(audioBlob);
+                    status('Připravuju hlas…');
+                    const url = await naturalVoice(text);
+                    if (id !== speechId) return URL.revokeObjectURL(url);
                     if (spoken.url) URL.revokeObjectURL(spoken.url);
                     spoken = { text: cacheId, url };
                   }
@@ -1100,8 +1003,7 @@ jobs:
                   status('');
                 } catch (e) {
                   if (id !== speechId) return;
-                  status('Přirozený hlas Gemini se nepodařilo vytvořit: ' + e.message +
-                    '. Telefonní hlas se automaticky nezapne. Zkontroluj limit a fakturaci Gemini API.');
+                  phoneSpeak(text, 'Přirozený hlas teď nejde (' + e.message + '), čtu hlasem telefonu.');
                 }
               }
 
@@ -1336,10 +1238,9 @@ jobs:
 
                 viewer.addEventListener('load', () => {
                   note.textContent = 'Hotovo – otáčej Pokémonem prstem.';
-                  arLaunch.hidden = !viewer.canActivateAR;
-                  if (!viewer.canActivateAR) {
-                    note.textContent += ' AR není na tomto zařízení dostupné.';
-                  }
+                  // AR spouštíme vlastním nativním Android Intentem; WebView může
+                  // canActivateAR hlásit false, i když má telefon ARCore.
+                  arLaunch.hidden = false;
                   viewer.hidden = false;
                   open3d.disabled = false;
                   if (shiny) shiny3d.hidden = false;
