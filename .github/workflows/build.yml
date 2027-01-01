@@ -723,21 +723,29 @@ jobs:
               }
               let apiKey = readKey();
 
-              async function gemini(parts) {
+              async function gemini(parts, responseSchema) {
+                const generationConfig = { responseMimeType: 'application/json' };
+                if (responseSchema) generationConfig.responseSchema = responseSchema;
                 const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-                  body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: 'application/json' } })
+                  body: JSON.stringify({ contents: [{ parts }], generationConfig })
                 });
                 if (!res.ok) {
+                  let detail = '';
+                  try { detail = (await res.json()).error?.message || ''; } catch (e) { /* bez detailu */ }
                   const error = new Error(res.status === 429 ? 'Vyčerpaný limit Gemini, zkus to později.'
-                    : res.status === 400 || res.status === 403 ? 'Gemini odmítlo požadavek. Zkontroluj klíč.'
-                    : 'Gemini neodpovídá (chyba ' + res.status + ')');
+                    : res.status === 400 || res.status === 403 ? 'Gemini odmítlo požadavek. ' + detail
+                    : 'Gemini neodpovídá (chyba ' + res.status + ') ' + detail);
                   error.status = res.status;
                   throw error;
                 }
                 const data = await res.json();
-                return JSON.parse(data.candidates[0].content.parts.filter((x) => !x.thought).map((x) => x.text).join(''));
+                const partsOut = data.candidates?.[0]?.content?.parts || [];
+                const output = partsOut.filter((x) => !x.thought).map((x) => x.text || '').join('').trim();
+                if (!output) throw new Error('Gemini neposlalo výsledek rozpoznání. Zkus Pokémona vyfotit znovu.');
+                try { return JSON.parse(output); }
+                catch (e) { throw new Error('Gemini vrátilo nečitelný výsledek. Zkus skenování znovu.'); }
               }
 
               async function loadNames() {
@@ -759,15 +767,27 @@ jobs:
 
               async function identify(base64) {
                 const answer = await gemini([
-                  { text: 'Which Pokémon is shown in this photo (figure, plush, card, drawing or screen)? ' +
-                    'Reply as JSON {"pokemon": "english-species-name"} in the PokeAPI format. ' +
-                    'Use an empty string if there is no Pokémon or you are not sure.' },
+                  { text: 'Identify the main Pokémon visible in this image. It may be a real Pokémon toy, plush, figure, trading card, drawing, game screen or printed picture. ' +
+                    'Look carefully at its body shape, colors, face, ears, tail and distinctive features. ' +
+                    'Return the official base species name in lowercase English, exactly as used by PokeAPI (for example pikachu, charizard, mr-mime, farfetchd). ' +
+                    'Do not return a card title, attack name, regional form, Mega form or description. For a regional or alternate form, return its base species. ' +
+                    'If more than one Pokémon is visible, identify the largest or most central one. ' +
+                    'If the image does not clearly show a Pokémon, return an empty string.' },
                   { inline_data: { mime_type: 'image/jpeg', data: base64 } }
-                ]);
-                const name = String(answer.pokemon || '').toLowerCase();
-                if (!name) return null;
+                ], {
+                  type: 'OBJECT',
+                  properties: { pokemon: { type: 'STRING' } },
+                  required: ['pokemon']
+                });
+                const raw = String(answer.pokemon || '').toLowerCase().trim();
+                if (!raw) return null;
                 await loadNames();
-                return names.includes(name) ? name : null;
+                const cleaned = raw.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+                  .replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '');
+                if (names.includes(cleaned)) return cleaned;
+                const compact = cleaned.replace(/-/g, '');
+                const match = names.find((name) => name.replace(/-/g, '') === compact);
+                return match || null;
               }
 
               function found(name) {
