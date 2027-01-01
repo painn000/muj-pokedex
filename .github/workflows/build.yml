@@ -187,6 +187,7 @@ jobs:
           import android.Manifest;
           import android.content.ContentResolver;
           import android.content.ContentValues;
+          import android.content.Intent;
           import android.content.pm.PackageManager;
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
@@ -297,6 +298,23 @@ jobs:
 
                       @Override
                       public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          String url = request.getUrl().toString();
+                          if (url.startsWith("intent://")) {
+                              try {
+                                  Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                                  if (intent.resolveActivity(getPackageManager()) != null) {
+                                      startActivity(intent);
+                                  } else {
+                                      String fallback = intent.getStringExtra("browser_fallback_url");
+                                      if (fallback != null) {
+                                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fallback)));
+                                      }
+                                  }
+                              } catch (Exception ignored) {
+                                  // AR aplikace nemusí být v telefonu dostupná
+                              }
+                              return true;
+                          }
                           return !HOST.equals(request.getUrl().getHost());
                       }
 
@@ -1212,6 +1230,8 @@ jobs:
                 note.className = 'model-status';
                 const viewer = document.createElement('model-viewer');
                 viewer.setAttribute('alt', nice(p.name) + ' – 3D model');
+                viewer.setAttribute('ar', '');
+                viewer.setAttribute('ar-modes', 'scene-viewer');
                 viewer.setAttribute('camera-controls', '');
                 viewer.setAttribute('auto-rotate', '');
                 viewer.setAttribute('rotation-per-second', '24deg');
@@ -1225,6 +1245,23 @@ jobs:
                 viewer.hidden = true;
                 viewerBox.appendChild(viewer);
 
+                const arLaunch = el('button', '📍 Umístit Pokémona do prostoru', viewerBox);
+                arLaunch.type = 'button';
+                arLaunch.className = 'main';
+                arLaunch.style.marginTop = '10px';
+                arLaunch.hidden = true;
+                arLaunch.onclick = async () => {
+                  if (!viewer.canActivateAR) {
+                    note.textContent = 'Tento telefon nebo jeho služby teď nepodporují AR. 3D model můžeš dál otáčet tady.';
+                    return;
+                  }
+                  try {
+                    await viewer.activateAR();
+                  } catch (e) {
+                    note.textContent = 'AR se nepodařilo spustit. Zkontroluj Google Play Services for AR a zkus to znovu.';
+                  }
+                };
+
                 const shiny3d = el('button', '✨ Zobrazit Shiny 3D', viewerBox);
                 shiny3d.type = 'button';
                 shiny3d.hidden = true;
@@ -1235,6 +1272,10 @@ jobs:
 
                 viewer.addEventListener('load', () => {
                   note.textContent = 'Hotovo – otáčej Pokémonem prstem.';
+                  arLaunch.hidden = !viewer.canActivateAR;
+                  if (!viewer.canActivateAR) {
+                    note.textContent += ' AR není na tomto zařízení dostupné.';
+                  }
                   viewer.hidden = false;
                   open3d.disabled = false;
                   if (shiny) shiny3d.hidden = false;
